@@ -993,40 +993,6 @@ When this function is enabled, the 'IO-&gt;Output to specified folder' function 
   <data name="&gt;&gt;checkBox_EnableATRACPlayback.ZOrder" xml:space="preserve">
     <value>1</value>
   </data>
-  <data name="checkBox_EnableMiniDiscPlayback.AutoSize" type="System.Boolean, mscorlib">
-    <value>True</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.ImeMode" type="System.Windows.Forms.ImeMode, System.Windows.Forms">
-    <value>NoControl</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.Location" type="System.Drawing.Point, System.Drawing">
-    <value>8, 265</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.Size" type="System.Drawing.Size, System.Drawing">
-    <value>323, 19</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.TabIndex" type="System.Int32, mscorlib">
-    <value>10</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.Text" xml:space="preserve">
-    <value>Enable playback interface when loading MiniDisc SP / AEA</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.ToolTip" xml:space="preserve">
-    <value>Enables playback when loading MiniDisc SP (ATRAC1 / AEA) files.
-This setting is independent of ATRAC3, ATRAC3plus, ATRAC9, NUS3BANK, and NUB2 playback.</value>
-  </data>
-  <data name="&gt;&gt;checkBox_EnableMiniDiscPlayback.Name" xml:space="preserve">
-    <value>checkBox_EnableMiniDiscPlayback</value>
-  </data>
-  <data name="&gt;&gt;checkBox_EnableMiniDiscPlayback.Type" xml:space="preserve">
-    <value>System.Windows.Forms.CheckBox, System.Windows.Forms, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
-  </data>
-  <data name="&gt;&gt;checkBox_EnableMiniDiscPlayback.Parent" xml:space="preserve">
-    <value>tabPageLPC</value>
-  </data>
-  <data name="&gt;&gt;checkBox_EnableMiniDiscPlayback.ZOrder" xml:space="preserve">
-    <value>3</value>
-  </data>
   <data name="checkBox_EnableNus3BankPlayback.AutoSize" type="System.Boolean, mscorlib">
     <value>True</value>
   </data>

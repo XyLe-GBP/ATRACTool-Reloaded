@@ -119,13 +119,16 @@
   </resheader>
   <assembly alias="System.Drawing" name="System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a" />
   <data name="label_Sizetxt.Location" type="System.Drawing.Point, System.Drawing">
-    <value>413, 45</value>
+    <value>413, 47</value>
   </data>
   <data name="label_Size.Size" type="System.Drawing.Size, System.Drawing">
     <value>43, 15</value>
   </data>
   <data name="label_Size.Text" xml:space="preserve">
     <value>尺寸：</value>
+  </data>
+  <data name="label_Formattxt.Location" type="System.Drawing.Point, System.Drawing">
+    <value>53, 47</value>
   </data>
   <data name="label_Filepath.Location" type="System.Drawing.Point, System.Drawing">
     <value>46, 17</value>
@@ -215,19 +218,19 @@
     <value>工具 (&amp;T)</value>
   </data>
   <data name="convertAudioToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
-    <value>231, 22</value>
+    <value>224, 22</value>
   </data>
   <data name="convertAudioToolStripMenuItem.Text" xml:space="preserve">
     <value>音频转换器 (&amp;C)</value>
   </data>
   <data name="audioToWAVEToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
-    <value>175, 22</value>
+    <value>169, 22</value>
   </data>
   <data name="audioToWAVEToolStripMenuItem.Text" xml:space="preserve">
     <value>音频转WAV格式...</value>
   </data>
   <data name="wAVEToAudioToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
-    <value>175, 22</value>
+    <value>169, 22</value>
   </data>
   <data name="wAVEToAudioToolStripMenuItem.Text" xml:space="preserve">
     <value>WAV转音频...</value>
@@ -273,6 +276,18 @@
   </data>
   <data name="toolStripDropDownButton_EF.Text" xml:space="preserve">
     <value>选择编码方法</value>
+  </data>
+  <data name="aTRAC3ATRAC3ToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
+    <value>180, 22</value>
+  </data>
+  <data name="aTRAC9ToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
+    <value>180, 22</value>
+  </data>
+  <data name="toolStripMenuItem3.Size" type="System.Drawing.Size, System.Drawing">
+    <value>177, 6</value>
+  </data>
+  <data name="walkmanToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
+    <value>180, 22</value>
   </data>
   <data name="groupBox_Loop.Text" xml:space="preserve">
     <value>循环点信息</value>

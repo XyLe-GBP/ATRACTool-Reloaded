@@ -119,7 +119,7 @@
   </resheader>
   <assembly alias="System.Drawing" name="System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a" />
   <data name="label_Sizetxt.Location" type="System.Drawing.Point, System.Drawing">
-    <value>455, 45</value>
+    <value>455, 47</value>
   </data>
   <data name="label_Size.Size" type="System.Drawing.Size, System.Drawing">
     <value>81, 15</value>
@@ -128,7 +128,7 @@
     <value>ファイルサイズ：</value>
   </data>
   <data name="label_Formattxt.Location" type="System.Drawing.Point, System.Drawing">
-    <value>50, 45</value>
+    <value>50, 47</value>
   </data>
   <data name="label_Filepath.Location" type="System.Drawing.Point, System.Drawing">
     <value>59, 15</value>
@@ -228,19 +228,19 @@
     <value>ツール (&amp;T)</value>
   </data>
   <data name="convertAudioToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
-    <value>257, 22</value>
+    <value>246, 22</value>
   </data>
   <data name="convertAudioToolStripMenuItem.Text" xml:space="preserve">
     <value>音声形式の変換 (&amp;C)</value>
   </data>
   <data name="audioToWAVEToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
-    <value>203, 22</value>
+    <value>197, 22</value>
   </data>
   <data name="audioToWAVEToolStripMenuItem.Text" xml:space="preserve">
     <value>別形式からWAVに変換...</value>
   </data>
   <data name="wAVEToAudioToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
-    <value>203, 22</value>
+    <value>197, 22</value>
   </data>
   <data name="wAVEToAudioToolStripMenuItem.Text" xml:space="preserve">
     <value>WAVから別形式に変換...</value>
@@ -289,6 +289,18 @@
   </data>
   <data name="toolStripDropDownButton_EF.Text" xml:space="preserve">
     <value>エンコード方式を選択</value>
+  </data>
+  <data name="aTRAC3ATRAC3ToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
+    <value>180, 22</value>
+  </data>
+  <data name="aTRAC9ToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
+    <value>180, 22</value>
+  </data>
+  <data name="toolStripMenuItem3.Size" type="System.Drawing.Size, System.Drawing">
+    <value>177, 6</value>
+  </data>
+  <data name="walkmanToolStripMenuItem.Size" type="System.Drawing.Size, System.Drawing">
+    <value>180, 22</value>
   </data>
   <data name="label_SSample.Size" type="System.Drawing.Size, System.Drawing">
     <value>44, 15</value>

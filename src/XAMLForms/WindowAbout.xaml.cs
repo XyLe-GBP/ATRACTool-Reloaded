@@ -41,7 +41,7 @@ namespace ATRACTool_Reloaded
 
         public WindowAbout()
         {
-            ModernUI.ModernWpfTheme.Apply();
+            ModernUI.ModernWpfTheme.Apply(this);
             InitializeComponent();
             FormMain.DebugInfo("[WindowAbout] Initialized.");
         }
@@ -65,32 +65,7 @@ namespace ATRACTool_Reloaded
 
         private static void OpenUrl(string uri)
         {
-            if (uri == null)
-            {
-                FormMain.DebugWarn("[WindowAbout] OpenUrl skipped: null uri.");
-                return;
-            }
-
-            Uri uricheck = new(uri);
-            if (uricheck.Scheme != Uri.UriSchemeHttp && uricheck.Scheme != Uri.UriSchemeHttps)
-            {
-                FormMain.DebugWarn($"[WindowAbout] OpenUrl skipped: unsupported scheme. uri={uri}");
-                return;
-            }
-
-            FormMain.DebugInfo($"[WindowAbout] Opening URL. uri={uri}");
-            try
-            {
-                Process.Start(new ProcessStartInfo(uri)
-                {
-                    UseShellExecute = true
-                });
-            }
-            catch (Exception ex)
-            {
-                FormMain.DebugError($"[WindowAbout] OpenUrl failed. uri={uri}, error={ex}");
-                throw;
-            }
+            Common.Utils.OpenURI(uri);
         }
 
         private void HL_GitHub_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)

@@ -37,7 +37,7 @@ namespace ATRACTool_Reloaded
 
         public WindowUpdateApplicationType()
         {
-            ModernUI.ModernWpfTheme.Apply();
+            ModernUI.ModernWpfTheme.Apply(this);
             InitializeComponent();
             FormMain.DebugInfo("[WindowUpdateApplicationType] Initialized.");
         }

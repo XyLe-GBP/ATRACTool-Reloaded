@@ -38,7 +38,7 @@ namespace ATRACTool_Reloaded
 
         public WindowATWSelectTarget()
         {
-            ModernUI.ModernWpfTheme.Apply();
+            ModernUI.ModernWpfTheme.Apply(this);
             InitializeComponent();
             FormMain.DebugInfo("[WindowATWSelectTarget] Initialized.");
         }
@@ -52,8 +52,6 @@ namespace ATRACTool_Reloaded
             label_Output.Content = Localizable.XAMLWindowLocalization.WindowATWSelectTarget_OutputMethod;
             Button_Cancel.Content = Localizable.XAMLWindowLocalization.CancelCaption;
 
-            Generic.WTAmethod = 0;
-            combobox_Method.SelectedIndex = 5;
             combobox_Method.Items.Add(Localizable.XAMLWindowLocalization.Target8kHzCaption);
             combobox_Method.Items.Add(Localizable.XAMLWindowLocalization.Target12kHzCaption);
             combobox_Method.Items.Add(Localizable.XAMLWindowLocalization.Target16kHzCaption);
@@ -61,37 +59,22 @@ namespace ATRACTool_Reloaded
             combobox_Method.Items.Add(Localizable.XAMLWindowLocalization.Target32kHzCaption);
             combobox_Method.Items.Add(Localizable.XAMLWindowLocalization.Target44kHzCaption);
             combobox_Method.Items.Add(Localizable.XAMLWindowLocalization.Target48kHzCaption);
+            combobox_Method.SelectedIndex = (int)Constants.WTAType.Hz44100;
             FormMain.DebugInfo("[WindowATWSelectTarget] Loaded.");
-        }
-
-        private void Combobox_Method_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
-        {
-            Generic.WTAmethod = combobox_Method.SelectedIndex switch
-            {
-                0 => Constants.WTAType.Hz8000,
-                1 => Constants.WTAType.Hz12000,
-                2 => Constants.WTAType.Hz16000,
-                3 => Constants.WTAType.Hz24000,
-                4 => Constants.WTAType.Hz32000,
-                5 => Constants.WTAType.Hz44100,
-                6 => Constants.WTAType.Hz48000,
-                _ => Constants.WTAType.Hz44100,
-            };
-            FormMain.DebugInfo($"[WindowATWSelectTarget] Method selected. WTAmethod={Generic.WTAmethod}");
         }
 
         private void Button_OK_Click(object sender, RoutedEventArgs e)
         {
+            if (combobox_Method.SelectedIndex < 0) return;
+            Generic.WTAmethod = (Constants.WTAType)combobox_Method.SelectedIndex;
             FormMain.DebugInfo($"[WindowATWSelectTarget] OK. WTAmethod={Generic.WTAmethod}");
             DialogResult = true;
-            Close();
         }
 
         private void Button_Cancel_Click(object sender, RoutedEventArgs e)
         {
             FormMain.DebugWarn("[WindowATWSelectTarget] Cancelled.");
             DialogResult = false;
-            Close();
         }
 
         private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)

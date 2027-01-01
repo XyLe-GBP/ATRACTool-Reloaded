@@ -22,29 +22,37 @@ namespace ATRACTool_Reloaded
 
         public FormPreferencesSettings()
         {
+            FirstLoad = true;
             InitializeComponent();
+            InitializePlaylistPreferences();
+            InitializePresetAndPlaybackSettings();
+            InitializeSettingsHelp();
             ModernUI.ModernTheme.Apply(this);
 
             FormMain.DebugInfo("[FormPreferencesSettings] Initialized.");
         }
 
-        private static string Path = null!;
-        private static bool FirstLoad = true, ASIODriverNotFound = true;
+        private bool FirstLoad = true, ASIODriverNotFound = true;
 
         private void FormPreferencesSettings_Load(object sender, EventArgs e)
         {
-            comboBox_Fixconvert.SelectedIndex = 0;
+            try { Config.Load(xmlpath); LoadPreferenceControls(); }
+            catch (Exception ex) { ShowPresetError(ex); Close(); }
+        }
 
-            Config.Load(xmlpath);
-
+        private void LoadPreferenceControls()
+        {
             FirstLoad = true;
             try
             {
+                LoadPlaylistPreferences();
+                LoadPlaybackPreferences();
+                comboBox_Fixconvert.SelectedIndex = 0;
                 // 更新チェック
-                checkBox_Checkupdate.Checked = Utils.GetBool("Check_Update", true);
+                checkBox_Checkupdate.Checked = PreferenceBool("Check_Update", true);
 
                 // スムーズサンプル
-                bool smooth = Utils.GetBool("SmoothSamples", false);
+                bool smooth = PreferenceBool("SmoothSamples", false);
                 checkBox_Smoothsamples.Checked = smooth;
 
                 bool latencyControlsEnabled = !smooth;
@@ -58,20 +66,18 @@ namespace ATRACTool_Reloaded
                 comboBox_WASAPILatencysE.Enabled = latencyControlsEnabled;
 
                 // ATRAC 再生 / プレビュー警告
-                checkBox_EnableATRACPlayback.Checked = Utils.GetBool("PlaybackATRAC", false);
-                checkBox_EnableMiniDiscPlayback.Checked = Utils.GetBool("PlaybackMiniDisc", true);
-                checkBox_EnableNus3BankPlayback.Checked = Utils.GetBool("PlaybackNus3Bank", true);
-                checkBox_DisablePreviewWarning.Checked = Utils.GetBool("DisablePreviewWarning", false);
+                checkBox_EnableATRACPlayback.Checked = PreferenceBool("PlaybackATRAC", false);
+                checkBox_EnableNus3BankPlayback.Checked = PreferenceBool("PlaybackNus3Bank", true);
 
                 // スプラッシュ画像
-                bool useSplashImage = Utils.GetBool("SplashImage", false);
+                bool useSplashImage = PreferenceBool("SplashImage", false);
                 checkBox_Splashimg.Checked = useSplashImage;
                 textBox_Splashimg.Enabled = useSplashImage;
                 button_Splashimg.Enabled = useSplashImage;
 
                 if (useSplashImage)
                 {
-                    string splashPath = Utils.GetString("SplashImage_Path", string.Empty);
+                    string splashPath = PreferenceString("SplashImage_Path", string.Empty);
                     textBox_Splashimg.Text = splashPath;
                 }
                 else
@@ -80,17 +86,17 @@ namespace ATRACTool_Reloaded
                 }
 
                 // スプラッシュ非表示 / 高速ATRAC
-                checkBox_Hidesplash.Checked = Utils.GetBool("HideSplash", false);
-                checkBox_FasterATRAC.Checked = Utils.GetBool("FasterATRAC", false);
+                checkBox_Hidesplash.Checked = PreferenceBool("HideSplash", false);
+                checkBox_FasterATRAC.Checked = PreferenceBool("FasterATRAC", false);
 
                 // 固定変換
-                bool fixedConvert = Utils.GetBool("FixedConvert", false);
+                bool fixedConvert = PreferenceBool("FixedConvert", false);
                 checkBox_Fixconvert.Checked = fixedConvert;
                 comboBox_Fixconvert.Enabled = fixedConvert;
 
                 if (fixedConvert)
                 {
-                    int convertType = Utils.GetInt("ConvertType", 0);
+                    int convertType = PreferenceInt("ConvertType", 0);
                     if (convertType < 0 || convertType >= comboBox_Fixconvert.Items.Count)
                     {
                         convertType = 0;
@@ -99,12 +105,12 @@ namespace ATRACTool_Reloaded
                 }
 
                 // WAV 強制変換 / ATRAC エンコードソース
-                checkBox_ForceConvertWaveOnly.Checked = Utils.GetBool("ForceConvertWaveOnly", false);
-                checkBox_ATRACEncodeSource.Checked = Utils.GetBool("ATRACEncodeSource", false);
+                checkBox_ForceConvertWaveOnly.Checked = PreferenceBool("ForceConvertWaveOnly", false);
+                checkBox_ATRACEncodeSource.Checked = PreferenceBool("ATRACEncodeSource", false);
                 LoadThemeSettings();
 
                 // 保存先（通常 / 指定フォルダ）
-                bool saveIsManual = Utils.GetBool("Save_IsManual", false);
+                bool saveIsManual = PreferenceBool("Save_IsManual", false);
                 if (saveIsManual)
                 {
                     radioButton_spc.Checked = true;
@@ -116,17 +122,17 @@ namespace ATRACTool_Reloaded
                     textBox_Path.Enabled = true;
                     checkBox_Subfolder.Enabled = true;
 
-                    string saveFolder = Utils.GetString("Save_Isfolder", string.Empty);
+                    string saveFolder = PreferenceString("Save_Isfolder", string.Empty);
                     textBox_Path.Text = string.IsNullOrEmpty(saveFolder) ? null : saveFolder;
 
-                    bool saveIsSubfolder = Utils.GetBool("Save_IsSubfolder", false);
+                    bool saveIsSubfolder = PreferenceBool("Save_IsSubfolder", false);
                     if (saveIsSubfolder)
                     {
                         label_IO_SubfolderSuffix.Enabled = true;
                         textBox_suffix.Enabled = true;
                         checkBox_Subfolder.Checked = true;
 
-                        string suffix = Utils.GetString("Save_Subfolder_Suffix", string.Empty);
+                        string suffix = PreferenceString("Save_Subfolder_Suffix", string.Empty);
                         textBox_suffix.Text = string.IsNullOrEmpty(suffix) ? null : suffix;
                     }
                     else
@@ -155,12 +161,12 @@ namespace ATRACTool_Reloaded
                 }
 
                 // 保存設定その他
-                checkBox_IO_SaveSourcesnest.Checked = Utils.GetBool("Save_NestFolderSource", false);
-                checkBox_SaveDeleteHzSuffix.Checked = Utils.GetBool("Save_DeleteHzSuffix", false);
-                checkBox_ShowFolder.Checked = Utils.GetBool("ShowFolder", true);
+                checkBox_IO_SaveSourcesnest.Checked = PreferenceBool("Save_NestFolderSource", false);
+                checkBox_SaveDeleteHzSuffix.Checked = PreferenceBool("Save_DeleteHzSuffix", false);
+                checkBox_ShowFolder.Checked = PreferenceBool("ShowFolder", true);
 
                 // LPC 再生方法
-                int lpcPlaybackMethod = Utils.GetInt("LPCPlaybackMethod", 0);
+                int lpcPlaybackMethod = PreferenceInt("LPCPlaybackMethod", 0);
                 switch (lpcPlaybackMethod)
                 {
                     case 0:
@@ -191,7 +197,7 @@ namespace ATRACTool_Reloaded
                 }
 
                 // ASIO ドライバ名
-                string lpcAsioDriver = Utils.GetString("LPCUseASIODriver", string.Empty);
+                string lpcAsioDriver = PreferenceString("LPCUseASIODriver", string.Empty);
                 if (string.IsNullOrWhiteSpace(lpcAsioDriver))
                 {
                     label_LPC_ASIODriver.Enabled = false;
@@ -206,6 +212,7 @@ namespace ATRACTool_Reloaded
                     }
                     else
                     {
+                        comboBox_LPCASIODriver.SelectedIndex = -1;
                         int count = 0;
                         foreach (var obj in comboBox_LPCASIODriver.Items!)
                         {
@@ -220,10 +227,10 @@ namespace ATRACTool_Reloaded
                 }
 
                 // マルチストリーム設定
-                bool lpcMultiAlwaysWasapiOrAsio = Utils.GetBool("LPCMultipleStreamAlwaysWASAPIorASIO", true);
+                bool lpcMultiAlwaysWasapiOrAsio = PreferenceBool("LPCMultipleStreamAlwaysWASAPIorASIO", true);
                 checkBox_MultisoundDontDS.Checked = lpcMultiAlwaysWasapiOrAsio;
 
-                int lpcMultiPlaybackMethod = Utils.GetInt("LPCMultipleStreamPlaybackMethod", 0);
+                int lpcMultiPlaybackMethod = PreferenceInt("LPCMultipleStreamPlaybackMethod", 0);
                 switch (lpcMultiPlaybackMethod)
                 {
                     case 0:
@@ -249,33 +256,25 @@ namespace ATRACTool_Reloaded
                 }
 
                 // レイテンシ等のコンボボックス（範囲チェック付き）
-                int dsBuffers = Utils.GetInt("DirectSoundBuffers", 0);
+                int dsBuffers = PreferenceInt("DirectSoundBuffers", 0);
                 if (dsBuffers < 0 || dsBuffers >= comboBox_DSBuffers.Items.Count) dsBuffers = 0;
                 comboBox_DSBuffers.SelectedIndex = dsBuffers;
 
-                int dsLatency = Utils.GetInt("DirectSoundLatency", 0);
+                int dsLatency = PreferenceInt("DirectSoundLatency", 0);
                 if (dsLatency < 0 || dsLatency >= comboBox_DSLatencys.Items.Count) dsLatency = 0;
                 comboBox_DSLatencys.SelectedIndex = dsLatency;
 
-                int wspShared = Utils.GetInt("WASAPILatencyShared", 0);
+                int wspShared = PreferenceInt("WASAPILatencyShared", 0);
                 if (wspShared < 0 || wspShared >= comboBox_WASAPILatencysS.Items.Count) wspShared = 0;
                 comboBox_WASAPILatencysS.SelectedIndex = wspShared;
 
-                int wspExclusive = Utils.GetInt("WASAPILatencyExclusived", 0);
+                int wspExclusive = PreferenceInt("WASAPILatencyExclusived", 0);
                 if (wspExclusive < 0 || wspExclusive >= comboBox_WASAPILatencysE.Items.Count) wspExclusive = 0;
                 comboBox_WASAPILatencysE.SelectedIndex = wspExclusive;
 
-                int playbackThreads = Utils.GetInt("PlaybackThreadCount", 0);
-                if (playbackThreads < 0 || playbackThreads >= comboBox_PlaybackThreadCounts.Items.Count) playbackThreads = 0;
-                comboBox_PlaybackThreadCounts.SelectedIndex = playbackThreads;
-
-                // Parallel.ForEachを使用
-                bool Parallelmethod = Utils.GetBool("UseParallelMethod", false);
-                checkBox_Usepal.Checked = Parallelmethod;
-
                 // デバッグモード
 #if DEBUG
-                bool DebugMode = Utils.GetBool("Debugmode", false);
+                bool DebugMode = PreferenceBool("Debugmode", false);
                 checkBox_debug.Checked = DebugMode;
 #else
                 checkBox_debug.Checked = false;
@@ -288,16 +287,15 @@ namespace ATRACTool_Reloaded
             catch (Exception ex)
             {
                 FormMain.DebugError($"[FormPreferencesSettings] Load failed. error={ex}");
-                MessageBox.Show(this, string.Format("An error has occurred.\n{0}\nThe configuration file is incorrect.", ex), Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                Generic.IsConfigError = true;
-                Close();
+                throw;
             }
+            finally { FirstLoad = false; }
         }
 
         private void LoadThemeSettings()
         {
-            bool followSystem = Utils.GetBool("Theme_FollowSystem", true);
-            string themeMode = Utils.GetString("Theme_Mode", nameof(ModernUI.ModernTheme.AppThemeMode.Light));
+            bool followSystem = PreferenceBool("Theme_FollowSystem", true);
+            string themeMode = PreferenceString("Theme_Mode", nameof(ModernUI.ModernTheme.AppThemeMode.Light));
 
             checkBox_FollowSystemTheme.Checked = followSystem;
             radioButton_ThemeDark.Checked = string.Equals(themeMode, nameof(ModernUI.ModernTheme.AppThemeMode.Dark), StringComparison.OrdinalIgnoreCase);
@@ -353,7 +351,6 @@ namespace ATRACTool_Reloaded
             if (fbd.ShowDialog(this) == DialogResult.OK)
             {
                 textBox_Path.Text = fbd.SelectedPath;
-                Path = fbd.SelectedPath;
             }
         }
 
@@ -398,250 +395,25 @@ namespace ATRACTool_Reloaded
                 return;
             }
 
+            if (!ValidatePlaylistPreferences()) return;
             FormMain.DebugInfo("[FormPreferencesSettings] Save started.");
             string oldsplashimgpath = Config.Entry["SplashImage_Path"].Value;
+            bool wasDark = ModernUI.ModernTheme.IsDarkMode;
 
 
-            if (checkBox_Checkupdate.Checked != true)
+            try
             {
-                Config.Entry["Check_Update"].Value = "false";
+                ConfigEntry candidate = CapturePreferenceValues();
+                if (pendingPreset is not null) candidate = SettingsPresets.Merge(candidate, SettingsPresets.Values(candidate));
+                SettingsPresets.Commit(candidate, xmlpath, pendingPreset is not null);
             }
-            else
+            catch (Exception ex)
             {
-                Config.Entry["Check_Update"].Value = "true";
+                ShowPresetError(ex);
+                return;
             }
-
-            if (checkBox_Smoothsamples.Checked != true)
-            {
-                Config.Entry["SmoothSamples"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["SmoothSamples"].Value = "true";
-            }
-
-            if (checkBox_EnableATRACPlayback.Checked != true)
-            {
-                Config.Entry["PlaybackATRAC"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["PlaybackATRAC"].Value = "true";
-            }
-
-            if (checkBox_EnableMiniDiscPlayback.Checked != true)
-            {
-                Config.Entry["PlaybackMiniDisc"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["PlaybackMiniDisc"].Value = "true";
-            }
-
-            if (checkBox_EnableNus3BankPlayback.Checked != true)
-            {
-                Config.Entry["PlaybackNus3Bank"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["PlaybackNus3Bank"].Value = "true";
-            }
-
-            if (checkBox_DisablePreviewWarning.Checked != true)
-            {
-                Config.Entry["DisablePreviewWarning"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["DisablePreviewWarning"].Value = "true";
-            }
-
-            if (checkBox_Splashimg.Checked != true)
-            {
-                Config.Entry["SplashImage"].Value = "false";
-                Config.Entry["SplashImage_Path"].Value = "";
-            }
-            else
-            {
-                Config.Entry["SplashImage"].Value = "true";
-                Config.Entry["SplashImage_Path"].Value = textBox_Splashimg.Text;
-            }
-
-            if (checkBox_debug.Checked != true)
-            {
-                Config.Entry["Debugmode"].Value = "false";
-            }
-            else
-            {
-#if DEBUG
-                Config.Entry["Debugmode"].Value = "true";
-#else
-                Config.Entry["Debugmode"].Value = "false";
-#endif
-            }
-
-            if (checkBox_Hidesplash.Checked != true)
-            {
-                Config.Entry["HideSplash"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["HideSplash"].Value = "true";
-            }
-
-            if (checkBox_FasterATRAC.Checked != true)
-            {
-                Config.Entry["FasterATRAC"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["FasterATRAC"].Value = "true";
-            }
-
-            if (checkBox_Fixconvert.Checked != true)
-            {
-                Config.Entry["FixedConvert"].Value = "false";
-                Config.Entry["ConvertType"].Value = "";
-            }
-            else
-            {
-                Config.Entry["FixedConvert"].Value = "true";
-                Config.Entry["ConvertType"].Value = comboBox_Fixconvert.SelectedIndex.ToString();
-            }
-
-            if (checkBox_ForceConvertWaveOnly.Checked != true)
-            {
-                Config.Entry["ForceConvertWaveOnly"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["ForceConvertWaveOnly"].Value = "true";
-            }
-
-            if (checkBox_ATRACEncodeSource.Checked != true)
-            {
-                Config.Entry["ATRACEncodeSource"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["ATRACEncodeSource"].Value = "true";
-            }
-
-            Config.Entry["Theme_FollowSystem"].Value = checkBox_FollowSystemTheme.Checked ? "true" : "false";
-            Config.Entry["Theme_Mode"].Value = radioButton_ThemeDark.Checked
-                ? nameof(ModernUI.ModernTheme.AppThemeMode.Dark)
-                : nameof(ModernUI.ModernTheme.AppThemeMode.Light);
-
-            if (radioButton_nml.Checked != true)
-            {
-                Config.Entry["Save_IsManual"].Value = "true";
-            }
-            else
-            {
-                Config.Entry["Save_IsManual"].Value = "false";
-            }
-
-            if (checkBox_Subfolder.Checked != true)
-            {
-                Config.Entry["Save_IsSubfolder"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["Save_IsSubfolder"].Value = "true";
-            }
-
-            if (Path != "")
-            {
-                Config.Entry["Save_Isfolder"].Value = Path;
-            }
-            else
-            {
-                Config.Entry["Save_Isfolder"].Value = "";
-            }
-
-            if (textBox_suffix.Text != "")
-            {
-                Config.Entry["Save_Subfolder_Suffix"].Value = textBox_suffix.Text;
-            }
-            else
-            {
-                Config.Entry["Save_Subfolder_Suffix"].Value = "";
-            }
-
-            if (checkBox_IO_SaveSourcesnest.Checked)
-            {
-                Config.Entry["Save_NestFolderSource"].Value = "true";
-            }
-            else
-            {
-                Config.Entry["Save_NestFolderSource"].Value = "false";
-            }
-
-            if (checkBox_SaveDeleteHzSuffix.Checked)
-            {
-                Config.Entry["Save_DeleteHzSuffix"].Value = "true";
-            }
-            else
-            {
-                Config.Entry["Save_DeleteHzSuffix"].Value = "false";
-            }
-
-            if (checkBox_ShowFolder.Checked != true)
-            {
-                Config.Entry["ShowFolder"].Value = "false";
-            }
-            else
-            {
-                Config.Entry["ShowFolder"].Value = "true";
-            }
-
-            Config.Entry["LPCPlaybackMethod"].Value = comboBox_LPCplayback.SelectedIndex.ToString();
-
-            if (comboBox_LPCASIODriver.Items.Count != 0)
-            {
-                Config.Entry["LPCUseASIODriver"].Value = comboBox_LPCASIODriver.Items[comboBox_LPCASIODriver.SelectedIndex]?.ToString()!;
-            }
-            else
-            {
-                Config.Entry["LPCUseASIODriver"].Value = "";
-            }
-
-            if (checkBox_MultisoundDontDS.Checked)
-            {
-                Config.Entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value = "true";
-                Config.Entry["LPCMultipleStreamPlaybackMethod"].Value = comboBox_LPCMultisourcePlaybackmode.SelectedIndex.ToString();
-            }
-            else
-            {
-                Config.Entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value = "false";
-                Config.Entry["LPCMultipleStreamPlaybackMethod"].Value = "65535";
-            }
-
-            if (!checkBox_Smoothsamples.Checked)
-            {
-                Config.Entry["DirectSoundBuffers"].Value = comboBox_DSBuffers.SelectedIndex.ToString();
-                Config.Entry["DirectSoundBuffersValue"].Value = comboBox_DSBuffers.Text;
-                Config.Entry["DirectSoundLatency"].Value = comboBox_DSLatencys.SelectedIndex.ToString();
-                Config.Entry["DirectSoundLatencyValue"].Value = comboBox_DSLatencys.Text;
-                Config.Entry["WASAPILatencyShared"].Value = comboBox_WASAPILatencysS.SelectedIndex.ToString();
-                Config.Entry["WASAPILatencySharedValue"].Value = comboBox_WASAPILatencysS.Text;
-                Config.Entry["WASAPILatencyExclusived"].Value = comboBox_WASAPILatencysE.SelectedIndex.ToString();
-                Config.Entry["WASAPILatencyExclusivedValue"].Value = comboBox_WASAPILatencysE.Text;
-            }
-
-            if (checkBox_Usepal.Checked)
-            {
-                Config.Entry["UseParallelMethod"].Value = "true";
-            }
-            else
-            {
-                Config.Entry["UseParallelMethod"].Value = "false";
-            }
-
-            Config.Entry["PlaybackThreadCount"].Value = comboBox_PlaybackThreadCounts.SelectedIndex.ToString();
-
-            Config.Save(xmlpath);
-            ModernUI.ModernTheme.RefreshOpenWindows();
+            if (ModernUI.ModernTheme.IsDarkMode != wasDark)
+                ModernUI.ModernTheme.RefreshOpenWindows();
             FormMain.DebugInfo("[FormPreferencesSettings] Save completed.");
 
             if (checkBox_Splashimg.Checked == true && !string.IsNullOrEmpty(textBox_Splashimg.Text) && oldsplashimgpath != textBox_Splashimg.Text)
@@ -650,6 +422,225 @@ namespace ATRACTool_Reloaded
             }
 
             Close();
+        }
+
+        private ConfigEntry CapturePreferenceValues()
+        {
+            ConfigEntry candidate = SettingsPresets.Clone(pendingPreset ?? Config.Entry);
+            if (checkBox_Checkupdate.Checked != true)
+            {
+                candidate["Check_Update"].Value = "false";
+            }
+            else
+            {
+                candidate["Check_Update"].Value = "true";
+            }
+
+            if (checkBox_Smoothsamples.Checked != true)
+            {
+                candidate["SmoothSamples"].Value = "false";
+            }
+            else
+            {
+                candidate["SmoothSamples"].Value = "true";
+            }
+
+            if (checkBox_EnableATRACPlayback.Checked != true)
+            {
+                candidate["PlaybackATRAC"].Value = "false";
+            }
+            else
+            {
+                candidate["PlaybackATRAC"].Value = "true";
+            }
+
+
+            if (checkBox_EnableNus3BankPlayback.Checked != true)
+            {
+                candidate["PlaybackNus3Bank"].Value = "false";
+            }
+            else
+            {
+                candidate["PlaybackNus3Bank"].Value = "true";
+            }
+
+            if (checkBox_Splashimg.Checked != true)
+            {
+                candidate["SplashImage"].Value = "false";
+                candidate["SplashImage_Path"].Value = "";
+            }
+            else
+            {
+                candidate["SplashImage"].Value = "true";
+                candidate["SplashImage_Path"].Value = textBox_Splashimg.Text;
+            }
+
+            if (checkBox_debug.Checked != true)
+            {
+                candidate["Debugmode"].Value = "false";
+            }
+            else
+            {
+#if DEBUG
+                candidate["Debugmode"].Value = "true";
+#else
+                candidate["Debugmode"].Value = "false";
+#endif
+            }
+
+            if (checkBox_Hidesplash.Checked != true)
+            {
+                candidate["HideSplash"].Value = "false";
+            }
+            else
+            {
+                candidate["HideSplash"].Value = "true";
+            }
+
+            if (checkBox_FasterATRAC.Checked != true)
+            {
+                candidate["FasterATRAC"].Value = "false";
+            }
+            else
+            {
+                candidate["FasterATRAC"].Value = "true";
+            }
+
+            if (checkBox_Fixconvert.Checked != true)
+            {
+                candidate["FixedConvert"].Value = "false";
+                candidate["ConvertType"].Value = "";
+            }
+            else
+            {
+                candidate["FixedConvert"].Value = "true";
+                candidate["ConvertType"].Value = comboBox_Fixconvert.SelectedIndex.ToString();
+            }
+
+            if (checkBox_ForceConvertWaveOnly.Checked != true)
+            {
+                candidate["ForceConvertWaveOnly"].Value = "false";
+            }
+            else
+            {
+                candidate["ForceConvertWaveOnly"].Value = "true";
+            }
+
+            if (checkBox_ATRACEncodeSource.Checked != true)
+            {
+                candidate["ATRACEncodeSource"].Value = "false";
+            }
+            else
+            {
+                candidate["ATRACEncodeSource"].Value = "true";
+            }
+
+            candidate["Theme_FollowSystem"].Value = checkBox_FollowSystemTheme.Checked ? "true" : "false";
+            candidate["Theme_Mode"].Value = radioButton_ThemeDark.Checked
+                ? nameof(ModernUI.ModernTheme.AppThemeMode.Dark)
+                : nameof(ModernUI.ModernTheme.AppThemeMode.Light);
+
+            if (radioButton_nml.Checked != true)
+            {
+                candidate["Save_IsManual"].Value = "true";
+            }
+            else
+            {
+                candidate["Save_IsManual"].Value = "false";
+            }
+
+            if (checkBox_Subfolder.Checked != true)
+            {
+                candidate["Save_IsSubfolder"].Value = "false";
+            }
+            else
+            {
+                candidate["Save_IsSubfolder"].Value = "true";
+            }
+
+            if (textBox_Path.Text != "")
+            {
+                candidate["Save_Isfolder"].Value = textBox_Path.Text;
+            }
+            else
+            {
+                candidate["Save_Isfolder"].Value = "";
+            }
+
+            if (textBox_suffix.Text != "")
+            {
+                candidate["Save_Subfolder_Suffix"].Value = textBox_suffix.Text;
+            }
+            else
+            {
+                candidate["Save_Subfolder_Suffix"].Value = "";
+            }
+
+            if (checkBox_IO_SaveSourcesnest.Checked)
+            {
+                candidate["Save_NestFolderSource"].Value = "true";
+            }
+            else
+            {
+                candidate["Save_NestFolderSource"].Value = "false";
+            }
+
+            if (checkBox_SaveDeleteHzSuffix.Checked)
+            {
+                candidate["Save_DeleteHzSuffix"].Value = "true";
+            }
+            else
+            {
+                candidate["Save_DeleteHzSuffix"].Value = "false";
+            }
+
+            if (checkBox_ShowFolder.Checked != true)
+            {
+                candidate["ShowFolder"].Value = "false";
+            }
+            else
+            {
+                candidate["ShowFolder"].Value = "true";
+            }
+
+            candidate["LPCPlaybackMethod"].Value = comboBox_LPCplayback.SelectedIndex.ToString();
+
+            if (comboBox_LPCASIODriver.SelectedIndex >= 0)
+            {
+                candidate["LPCUseASIODriver"].Value = comboBox_LPCASIODriver.Items[comboBox_LPCASIODriver.SelectedIndex]?.ToString()!;
+            }
+            else
+            {
+                candidate["LPCUseASIODriver"].Value = PreferenceString("LPCUseASIODriver");
+            }
+
+            if (checkBox_MultisoundDontDS.Checked)
+            {
+                candidate["LPCMultipleStreamAlwaysWASAPIorASIO"].Value = "true";
+                candidate["LPCMultipleStreamPlaybackMethod"].Value = comboBox_LPCMultisourcePlaybackmode.SelectedIndex.ToString();
+            }
+            else
+            {
+                candidate["LPCMultipleStreamAlwaysWASAPIorASIO"].Value = "false";
+                candidate["LPCMultipleStreamPlaybackMethod"].Value = "65535";
+            }
+
+            if (!checkBox_Smoothsamples.Checked)
+            {
+                candidate["DirectSoundBuffers"].Value = comboBox_DSBuffers.SelectedIndex.ToString();
+                candidate["DirectSoundBuffersValue"].Value = comboBox_DSBuffers.Text;
+                candidate["DirectSoundLatency"].Value = comboBox_DSLatencys.SelectedIndex.ToString();
+                candidate["DirectSoundLatencyValue"].Value = comboBox_DSLatencys.Text;
+                candidate["WASAPILatencyShared"].Value = comboBox_WASAPILatencysS.SelectedIndex.ToString();
+                candidate["WASAPILatencySharedValue"].Value = comboBox_WASAPILatencysS.Text;
+                candidate["WASAPILatencyExclusived"].Value = comboBox_WASAPILatencysE.SelectedIndex.ToString();
+                candidate["WASAPILatencyExclusivedValue"].Value = comboBox_WASAPILatencysE.Text;
+            }
+
+            WritePlaylistPreferences(candidate);
+            SavePlaybackPreferences(candidate);
+
+            return candidate;
         }
 
         private void Button_Cancel_Click(object sender, EventArgs e)
@@ -869,7 +860,9 @@ namespace ATRACTool_Reloaded
             comboBox_LPCASIODriver.Enabled = true;
 
             comboBox_LPCASIODriver.Items.Clear();
-            string[] DriverList = AsioOut.GetDriverNames();
+            string[] DriverList;
+            try { DriverList = AsioOut.GetDriverNames(); }
+            catch (Exception ex) { FormMain.DebugWarn("[ASIO enumeration] " + ex.Message); DriverList = []; }
             foreach (string s in DriverList)
             {
                 if (string.IsNullOrWhiteSpace(s))
@@ -882,9 +875,9 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            if (comboBox_LPCASIODriver.Items is null)
+            if (comboBox_LPCASIODriver.Items.Count == 0)
             {
-                MessageBox.Show(Localization.ASIODriverNotFoundCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (!FirstLoad) MessageBox.Show(Localization.ASIODriverNotFoundCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 ASIODriverNotFound = true;
                 label_LPC_ASIODriver.Enabled = false;
                 comboBox_LPCASIODriver.Enabled = false;

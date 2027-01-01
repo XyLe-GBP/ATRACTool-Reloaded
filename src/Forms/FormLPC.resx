@@ -122,11 +122,14 @@
     <value>Flat</value>
   </data>
   <assembly alias="System.Drawing" name="System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a" />
+  <data name="button_Play.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 15.75pt, style=Bold</value>
+  </data>
   <data name="button_Play.Location" type="System.Drawing.Point, System.Drawing">
     <value>244, 218</value>
   </data>
   <data name="button_Play.Size" type="System.Drawing.Size, System.Drawing">
-    <value>195, 43</value>
+    <value>196, 55</value>
   </data>
   <assembly alias="mscorlib" name="mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089" />
   <data name="button_Play.TabIndex" type="System.Int32, mscorlib">
@@ -150,11 +153,14 @@
   <data name="button_Stop.FlatStyle" type="System.Windows.Forms.FlatStyle, System.Windows.Forms">
     <value>Flat</value>
   </data>
+  <data name="button_Stop.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 15.75pt, style=Bold</value>
+  </data>
   <data name="button_Stop.Location" type="System.Drawing.Point, System.Drawing">
-    <value>444, 218</value>
+    <value>443, 218</value>
   </data>
   <data name="button_Stop.Size" type="System.Drawing.Size, System.Drawing">
-    <value>195, 43</value>
+    <value>196, 55</value>
   </data>
   <data name="button_Stop.TabIndex" type="System.Int32, mscorlib">
     <value>2</value>
@@ -178,7 +184,7 @@
     <value>Flat</value>
   </data>
   <data name="button_OK.Location" type="System.Drawing.Point, System.Drawing">
-    <value>716, 384</value>
+    <value>716, 390</value>
   </data>
   <data name="button_OK.Size" type="System.Drawing.Size, System.Drawing">
     <value>75, 23</value>
@@ -205,7 +211,7 @@
     <value>Flat</value>
   </data>
   <data name="button_Cancel.Location" type="System.Drawing.Point, System.Drawing">
-    <value>797, 384</value>
+    <value>797, 390</value>
   </data>
   <data name="button_Cancel.Size" type="System.Drawing.Size, System.Drawing">
     <value>75, 23</value>
@@ -288,11 +294,14 @@
   <data name="label_LoopStartSamples.AutoSize" type="System.Boolean, mscorlib">
     <value>True</value>
   </data>
+  <data name="label_LoopStartSamples.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 9.75pt</value>
+  </data>
   <data name="label_LoopStartSamples.Location" type="System.Drawing.Point, System.Drawing">
     <value>12, 360</value>
   </data>
   <data name="label_LoopStartSamples.Size" type="System.Drawing.Size, System.Drawing">
-    <value>137, 15</value>
+    <value>153, 17</value>
   </data>
   <data name="label_LoopStartSamples.TabIndex" type="System.Int32, mscorlib">
     <value>9</value>
@@ -315,11 +324,14 @@
   <data name="label_LoopEndSamples.AutoSize" type="System.Boolean, mscorlib">
     <value>True</value>
   </data>
+  <data name="label_LoopEndSamples.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 9.75pt</value>
+  </data>
   <data name="label_LoopEndSamples.Location" type="System.Drawing.Point, System.Drawing">
     <value>12, 377</value>
   </data>
   <data name="label_LoopEndSamples.Size" type="System.Drawing.Size, System.Drawing">
-    <value>133, 15</value>
+    <value>148, 17</value>
   </data>
   <data name="label_LoopEndSamples.TabIndex" type="System.Int32, mscorlib">
     <value>10</value>
@@ -345,11 +357,14 @@
   <data name="button_SetStart.FlatStyle" type="System.Windows.Forms.FlatStyle, System.Windows.Forms">
     <value>Flat</value>
   </data>
+  <data name="button_SetStart.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 12pt, style=Bold</value>
+  </data>
   <data name="button_SetStart.Location" type="System.Drawing.Point, System.Drawing">
-    <value>244, 267</value>
+    <value>244, 345</value>
   </data>
   <data name="button_SetStart.Size" type="System.Drawing.Size, System.Drawing">
-    <value>195, 58</value>
+    <value>196, 35</value>
   </data>
   <data name="button_SetStart.TabIndex" type="System.Int32, mscorlib">
     <value>11</value>
@@ -375,11 +390,14 @@
   <data name="button_SetEnd.FlatStyle" type="System.Windows.Forms.FlatStyle, System.Windows.Forms">
     <value>Flat</value>
   </data>
+  <data name="button_SetEnd.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 12pt, style=Bold</value>
+  </data>
   <data name="button_SetEnd.Location" type="System.Drawing.Point, System.Drawing">
-    <value>444, 267</value>
+    <value>443, 345</value>
   </data>
   <data name="button_SetEnd.Size" type="System.Drawing.Size, System.Drawing">
-    <value>195, 58</value>
+    <value>196, 35</value>
   </data>
   <data name="button_SetEnd.TabIndex" type="System.Int32, mscorlib">
     <value>12</value>
@@ -406,7 +424,7 @@
     <value>Flat</value>
   </data>
   <data name="button_RestoreOriginalLoop.Location" type="System.Drawing.Point, System.Drawing">
-    <value>677, 330</value>
+    <value>677, 343</value>
   </data>
   <data name="button_RestoreOriginalLoop.Size" type="System.Drawing.Size, System.Drawing">
     <value>195, 40</value>
@@ -432,14 +450,20 @@
   <data name="numericUpDown_LoopStart.Enabled" type="System.Boolean, mscorlib">
     <value>False</value>
   </data>
+  <data name="numericUpDown_LoopStart.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 9.75pt</value>
+  </data>
   <data name="numericUpDown_LoopStart.Location" type="System.Drawing.Point, System.Drawing">
-    <value>354, 340</value>
+    <value>244, 317</value>
   </data>
   <data name="numericUpDown_LoopStart.Size" type="System.Drawing.Size, System.Drawing">
-    <value>85, 23</value>
+    <value>196, 25</value>
   </data>
   <data name="numericUpDown_LoopStart.TabIndex" type="System.Int32, mscorlib">
     <value>13</value>
+  </data>
+  <data name="numericUpDown_LoopStart.TextAlign" type="System.Windows.Forms.HorizontalAlignment, System.Windows.Forms">
+    <value>Center</value>
   </data>
   <data name="&gt;&gt;numericUpDown_LoopStart.Name" xml:space="preserve">
     <value>numericUpDown_LoopStart</value>
@@ -456,14 +480,20 @@
   <data name="numericUpDown_LoopEnd.Enabled" type="System.Boolean, mscorlib">
     <value>False</value>
   </data>
+  <data name="numericUpDown_LoopEnd.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 9.75pt</value>
+  </data>
   <data name="numericUpDown_LoopEnd.Location" type="System.Drawing.Point, System.Drawing">
-    <value>444, 340</value>
+    <value>443, 317</value>
   </data>
   <data name="numericUpDown_LoopEnd.Size" type="System.Drawing.Size, System.Drawing">
-    <value>85, 23</value>
+    <value>196, 25</value>
   </data>
   <data name="numericUpDown_LoopEnd.TabIndex" type="System.Int32, mscorlib">
     <value>14</value>
+  </data>
+  <data name="numericUpDown_LoopEnd.TextAlign" type="System.Windows.Forms.HorizontalAlignment, System.Windows.Forms">
+    <value>Center</value>
   </data>
   <data name="&gt;&gt;numericUpDown_LoopEnd.Name" xml:space="preserve">
     <value>numericUpDown_LoopEnd</value>
@@ -484,7 +514,7 @@
     <value>Flat</value>
   </data>
   <data name="checkBox_LoopEnable.Location" type="System.Drawing.Point, System.Drawing">
-    <value>679, 306</value>
+    <value>679, 305</value>
   </data>
   <data name="checkBox_LoopEnable.Size" type="System.Drawing.Size, System.Drawing">
     <value>88, 19</value>
@@ -511,10 +541,10 @@
     <value>Yu Gothic UI, 11.25pt</value>
   </data>
   <data name="label_File.Location" type="System.Drawing.Point, System.Drawing">
-    <value>12, 5</value>
+    <value>14, 5</value>
   </data>
   <data name="label_File.Size" type="System.Drawing.Size, System.Drawing">
-    <value>798, 18</value>
+    <value>858, 18</value>
   </data>
   <data name="label_File.TabIndex" type="System.Int32, mscorlib">
     <value>18</value>
@@ -536,6 +566,9 @@
   </data>
   <data name="button_Prev.FlatStyle" type="System.Windows.Forms.FlatStyle, System.Windows.Forms">
     <value>Flat</value>
+  </data>
+  <data name="button_Prev.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 14.25pt, style=Bold</value>
   </data>
   <data name="button_Prev.Location" type="System.Drawing.Point, System.Drawing">
     <value>12, 218</value>
@@ -564,6 +597,9 @@
   <data name="button_Next.FlatStyle" type="System.Windows.Forms.FlatStyle, System.Windows.Forms">
     <value>Flat</value>
   </data>
+  <data name="button_Next.Font" type="System.Drawing.Font, System.Drawing">
+    <value>Yu Gothic UI, 14.25pt, style=Bold</value>
+  </data>
   <data name="button_Next.Location" type="System.Drawing.Point, System.Drawing">
     <value>677, 218</value>
   </data>
@@ -589,16 +625,16 @@
     <value>18</value>
   </data>
   <data name="label_Psamples.Font" type="System.Drawing.Font, System.Drawing">
-    <value>Yu Gothic UI, 14.25pt, style=Bold</value>
+    <value>Yu Gothic UI, 15.75pt, style=Bold</value>
   </data>
   <data name="label_Psamples.ImeMode" type="System.Windows.Forms.ImeMode, System.Windows.Forms">
     <value>NoControl</value>
   </data>
   <data name="label_Psamples.Location" type="System.Drawing.Point, System.Drawing">
-    <value>15, 280</value>
+    <value>15, 279</value>
   </data>
   <data name="label_Psamples.Size" type="System.Drawing.Size, System.Drawing">
-    <value>192, 33</value>
+    <value>192, 34</value>
   </data>
   <data name="label_Psamples.TabIndex" type="System.Int32, mscorlib">
     <value>21</value>
@@ -607,7 +643,7 @@
     <value>Samples</value>
   </data>
   <data name="label_Psamples.TextAlign" type="System.Drawing.ContentAlignment, System.Drawing">
-    <value>MiddleCenter</value>
+    <value>TopCenter</value>
   </data>
   <data name="&gt;&gt;label_Psamples.Name" xml:space="preserve">
     <value>label_Psamples</value>
@@ -622,13 +658,13 @@
     <value>17</value>
   </data>
   <data name="label_Plength.Font" type="System.Drawing.Font, System.Drawing">
-    <value>Yu Gothic UI Semibold, 14.25pt, style=Bold</value>
+    <value>Yu Gothic UI, 15.75pt, style=Bold</value>
   </data>
   <data name="label_Plength.Location" type="System.Drawing.Point, System.Drawing">
     <value>15, 328</value>
   </data>
   <data name="label_Plength.Size" type="System.Drawing.Size, System.Drawing">
-    <value>192, 30</value>
+    <value>192, 32</value>
   </data>
   <data name="label_Plength.TabIndex" type="System.Int32, mscorlib">
     <value>22</value>
@@ -637,7 +673,7 @@
     <value>Length</value>
   </data>
   <data name="label_Plength.TextAlign" type="System.Drawing.ContentAlignment, System.Drawing">
-    <value>MiddleCenter</value>
+    <value>TopCenter</value>
   </data>
   <data name="&gt;&gt;label_Plength.Name" xml:space="preserve">
     <value>label_Plength</value>
@@ -706,13 +742,13 @@
     <value>Flat</value>
   </data>
   <data name="button_LS_Current.Font" type="System.Drawing.Font, System.Drawing">
-    <value>Yu Gothic UI, 6.75pt</value>
+    <value>Yu Gothic UI, 9pt</value>
   </data>
   <data name="button_LS_Current.Location" type="System.Drawing.Point, System.Drawing">
-    <value>245, 330</value>
+    <value>244, 275</value>
   </data>
   <data name="button_LS_Current.Size" type="System.Drawing.Size, System.Drawing">
-    <value>104, 40</value>
+    <value>196, 40</value>
   </data>
   <data name="button_LS_Current.TabIndex" type="System.Int32, mscorlib">
     <value>25</value>
@@ -739,16 +775,16 @@
     <value>Flat</value>
   </data>
   <data name="button_LE_Current.Font" type="System.Drawing.Font, System.Drawing">
-    <value>Yu Gothic UI, 6.75pt</value>
+    <value>Yu Gothic UI, 9pt</value>
   </data>
   <data name="button_LE_Current.ImeMode" type="System.Windows.Forms.ImeMode, System.Windows.Forms">
     <value>NoControl</value>
   </data>
   <data name="button_LE_Current.Location" type="System.Drawing.Point, System.Drawing">
-    <value>535, 330</value>
+    <value>443, 275</value>
   </data>
   <data name="button_LE_Current.Size" type="System.Drawing.Size, System.Drawing">
-    <value>104, 40</value>
+    <value>196, 40</value>
   </data>
   <data name="button_LE_Current.TabIndex" type="System.Int32, mscorlib">
     <value>26</value>
@@ -928,10 +964,10 @@
     <value>Flat</value>
   </data>
   <data name="button_PanCenter.Location" type="System.Drawing.Point, System.Drawing">
-    <value>784, 304</value>
+    <value>784, 303</value>
   </data>
   <data name="button_PanCenter.Size" type="System.Drawing.Size, System.Drawing">
-    <value>88, 22</value>
+    <value>88, 24</value>
   </data>
   <data name="button_PanCenter.TabIndex" type="System.Int32, mscorlib">
     <value>32</value>
@@ -1036,7 +1072,7 @@
     <value>Yu Gothic UI, 8.25pt</value>
   </data>
   <data name="label_previewwarn.Location" type="System.Drawing.Point, System.Drawing">
-    <value>12, 375</value>
+    <value>12, 381</value>
   </data>
   <data name="label_previewwarn.Size" type="System.Drawing.Size, System.Drawing">
     <value>50, 13</value>

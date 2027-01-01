@@ -47,6 +47,46 @@ namespace ATRACTool_Reloaded
         private string LFE = null!;
         private string paramAT9 = "at9tool -e";
 
+        private readonly record struct Atrac9BitrateProfile(int Bitrate, string Channels);
+
+        private static readonly Atrac9BitrateProfile[] PsvAtrac9BitrateProfiles =
+        [
+            new(36, "mono"),
+            new(48, "mono"),
+            new(60, "mono"),
+            new(72, "mono / stereo"),
+            new(84, "mono"),
+            new(96, "mono / stereo"),
+            new(120, "stereo"),
+            new(144, "stereo"),
+            new(168, "stereo"),
+            new(192, "stereo"),
+        ];
+
+        private static readonly Atrac9BitrateProfile[] Ps4Atrac9BitrateProfiles =
+        [
+            new(36, "mono"),
+            new(48, "mono"),
+            new(60, "mono"),
+            new(72, "mono / stereo"),
+            new(84, "mono"),
+            new(96, "mono / stereo"),
+            new(120, "mono / stereo"),
+            new(144, "mono / stereo"),
+            new(168, "stereo"),
+            new(192, "stereo / 4ch"),
+            new(240, "stereo / 4ch / 5.1ch"),
+            new(288, "stereo / 4ch"),
+            new(300, "5.1ch"),
+            new(336, "7.1ch"),
+            new(360, "5.1ch"),
+            new(384, "4ch"),
+            new(420, "7.1ch"),
+            new(480, "5.1ch"),
+            new(504, "7.1ch"),
+            new(672, "7.1ch"),
+        ];
+
         private string walkmanfmt = null!;
         private string title = null!;
         private string sorttitle = null!;
@@ -82,6 +122,8 @@ namespace ATRACTool_Reloaded
         public FormSettings(bool LPCEnable)
         {
             InitializeComponent();
+            InitializeAtracdencTab();
+            InitializeSettingsHelp();
             ModernUI.ModernTheme.Apply(this);
 
             FormMain.DebugInfo("[FormSettings] Initialized.");
@@ -101,6 +143,7 @@ namespace ATRACTool_Reloaded
         private void FormSettings_Load(object sender, EventArgs e)
         {
             Common.Config.Load(Common.xmlpath);
+            LoadAtracdencSettings();
             FormMain.DebugInfo("[FormSettings] Config loaded. Initializing controls.");
             comboBox_at3_encmethod.DropDownWidth = 300;
 
@@ -280,187 +323,17 @@ namespace ATRACTool_Reloaded
                     break;
             }
 
-            switch (int.Parse(Config.Entry["ATRAC9_Console"].Value))
+            int atrac9Console = int.Parse(Config.Entry["ATRAC9_Console"].Value);
+            int configuredAtrac9Bitrate = Utils.GetInt("ATRAC9_BitrateValue", 168);
+            if (atrac9Console == 1)
             {
-                case 0:
-                    radioButton_PSV.Checked = true;
-                    comboBox_at9_bitrate.Items.Clear();
-                    comboBox_at9_bitrate.Items.Add("48kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("60kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("72kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("84kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("96kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("120kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("144kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("168kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("192kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("256kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("320kbps, stereo");
-                    switch (int.Parse(Config.Entry["ATRAC9_Bitrate"].Value))
-                    {
-                        case 0:
-                            comboBox_at9_bitrate.SelectedIndex = 0;
-                            bitrateAT9 = " -br 48";
-                            break;
-                        case 1:
-                            comboBox_at9_bitrate.SelectedIndex = 1;
-                            bitrateAT9 = " -br 60";
-                            break;
-                        case 2:
-                            comboBox_at9_bitrate.SelectedIndex = 2;
-                            bitrateAT9 = " -br 72";
-                            break;
-                        case 3:
-                            comboBox_at9_bitrate.SelectedIndex = 3;
-                            bitrateAT9 = " -br 84";
-                            break;
-                        case 4:
-                            comboBox_at9_bitrate.SelectedIndex = 4;
-                            bitrateAT9 = " -br 96";
-                            break;
-                        case 5:
-                            comboBox_at9_bitrate.SelectedIndex = 5;
-                            bitrateAT9 = " -br 120";
-                            break;
-                        case 6:
-                            comboBox_at9_bitrate.SelectedIndex = 6;
-                            bitrateAT9 = " -br 144";
-                            break;
-                        case 7:
-                            comboBox_at9_bitrate.SelectedIndex = 7;
-                            bitrateAT9 = " -br 168";
-                            break;
-                        case 8:
-                            comboBox_at9_bitrate.SelectedIndex = 8;
-                            bitrateAT9 = " -br 192";
-                            break;
-                        case 9:
-                            comboBox_at9_bitrate.SelectedIndex = 9;
-                            bitrateAT9 = " -br 256";
-                            break;
-                        case 10:
-                            comboBox_at9_bitrate.SelectedIndex = 10;
-                            bitrateAT9 = " -br 320";
-                            break;
-                        default:
-                            comboBox_at9_bitrate.SelectedIndex = 7;
-                            bitrateAT9 = " -br 168";
-                            break;
-                    }
-                    break;
-                case 1:
-                    radioButton_PS4.Checked = true;
-                    comboBox_at9_bitrate.Items.Clear();
-                    comboBox_at9_bitrate.Items.Add("48kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("60kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("72kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("84kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("96kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("120kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("144kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("168kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("192kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("240kbps, 4ch");
-                    comboBox_at9_bitrate.Items.Add("256kbps, 4ch");
-                    comboBox_at9_bitrate.Items.Add("300kbps, 5.1ch");
-                    comboBox_at9_bitrate.Items.Add("320kbps, 5.1ch");
-                    comboBox_at9_bitrate.Items.Add("360kbps, 5.1ch");
-                    comboBox_at9_bitrate.Items.Add("384kbps, 5.1ch");
-                    comboBox_at9_bitrate.Items.Add("420kbps, 7.1ch");
-                    comboBox_at9_bitrate.Items.Add("504kbps, 7.1ch");
-                    switch (int.Parse(Config.Entry["ATRAC9_Bitrate"].Value))
-                    {
-                        case 0:
-                            comboBox_at9_bitrate.SelectedIndex = 0;
-                            bitrateAT9 = " -br 48";
-                            break;
-                        case 1:
-                            comboBox_at9_bitrate.SelectedIndex = 1;
-                            bitrateAT9 = " -br 60";
-                            break;
-                        case 2:
-                            comboBox_at9_bitrate.SelectedIndex = 2;
-                            bitrateAT9 = " -br 72";
-                            break;
-                        case 3:
-                            comboBox_at9_bitrate.SelectedIndex = 3;
-                            bitrateAT9 = " -br 84";
-                            break;
-                        case 4:
-                            comboBox_at9_bitrate.SelectedIndex = 4;
-                            bitrateAT9 = " -br 96";
-                            break;
-                        case 5:
-                            comboBox_at9_bitrate.SelectedIndex = 5;
-                            bitrateAT9 = " -br 120";
-                            break;
-                        case 6:
-                            comboBox_at9_bitrate.SelectedIndex = 6;
-                            bitrateAT9 = " -br 144";
-                            break;
-                        case 7:
-                            comboBox_at9_bitrate.SelectedIndex = 7;
-                            bitrateAT9 = " -br 168";
-                            break;
-                        case 8:
-                            comboBox_at9_bitrate.SelectedIndex = 8;
-                            bitrateAT9 = " -br 192";
-                            break;
-                        case 9:
-                            comboBox_at9_bitrate.SelectedIndex = 9;
-                            bitrateAT9 = " -br 240";
-                            break;
-                        case 10:
-                            comboBox_at9_bitrate.SelectedIndex = 10;
-                            bitrateAT9 = " -br 256";
-                            break;
-                        case 11:
-                            comboBox_at9_bitrate.SelectedIndex = 11;
-                            bitrateAT9 = " -br 300";
-                            break;
-                        case 12:
-                            comboBox_at9_bitrate.SelectedIndex = 12;
-                            bitrateAT9 = " -br 320";
-                            break;
-                        case 13:
-                            comboBox_at9_bitrate.SelectedIndex = 13;
-                            bitrateAT9 = " -br 360";
-                            break;
-                        case 14:
-                            comboBox_at9_bitrate.SelectedIndex = 14;
-                            bitrateAT9 = " -br 384";
-                            break;
-                        case 15:
-                            comboBox_at9_bitrate.SelectedIndex = 15;
-                            bitrateAT9 = " -br 420";
-                            break;
-                        case 16:
-                            comboBox_at9_bitrate.SelectedIndex = 16;
-                            bitrateAT9 = " -br 504";
-                            break;
-                        default:
-                            comboBox_at9_bitrate.SelectedIndex = 7;
-                            bitrateAT9 = " -br 168";
-                            break;
-                    }
-                    break;
-                default:
-                    radioButton_PSV.Checked = true;
-                    comboBox_at9_bitrate.Items.Clear();
-                    comboBox_at9_bitrate.Items.Add("48kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("60kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("72kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("84kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("96kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("120kbps, mono");
-                    comboBox_at9_bitrate.Items.Add("144kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("168kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("192kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("256kbps, stereo");
-                    comboBox_at9_bitrate.Items.Add("320kbps, stereo");
-                    comboBox_at9_bitrate.SelectedIndex = 7;
-                    bitrateAT9 = " -br 168";
-                    break;
+                radioButton_PS4.Checked = true;
+                PopulateAtrac9BitrateOptions(Ps4Atrac9BitrateProfiles, configuredAtrac9Bitrate);
+            }
+            else
+            {
+                radioButton_PSV.Checked = true;
+                PopulateAtrac9BitrateOptions(PsvAtrac9BitrateProfiles, configuredAtrac9Bitrate);
             }
 
             switch (int.Parse(Config.Entry["ATRAC9_Sampling"].Value))
@@ -1093,7 +966,6 @@ namespace ATRACTool_Reloaded
                     Config.Entry["ATRAC9_LoopStart_Samples"].Value = "";
                     Config.Entry["ATRAC9_LoopEnd_Samples"].Value = "";
                     Config.Save(xmlpath);
-                    Config.Load(xmlpath);
                     break;
                 case false:
                     Generic.lpcreate = false;
@@ -1847,55 +1719,33 @@ namespace ATRACTool_Reloaded
 
         private void ComboBox_at9_bitrate_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (radioButton_PSV.Checked == true)
-            {
-                bitrateAT9 = comboBox_at9_bitrate.SelectedIndex switch
-                {
-                    0 => " -br 48",
-                    1 => " -br 60",
-                    2 => " -br 72",
-                    3 => " -br 84",
-                    4 => " -br 96",
-                    5 => " -br 120",
-                    6 => " -br 144",
-                    7 => " -br 168",
-                    8 => " -br 192",
-                    9 => " -br 256",
-                    10 => " -br 320",
-                    _ => " -br 168",
-                };
-            }
-            else if (radioButton_PS4.Checked == true)
-            {
-                bitrateAT9 = comboBox_at9_bitrate.SelectedIndex switch
-                {
-                    0 => " -br 48",
-                    1 => " -br 60",
-                    2 => " -br 72",
-                    3 => " -br 84",
-                    4 => " -br 96",
-                    5 => " -br 120",
-                    6 => " -br 144",
-                    7 => " -br 168",
-                    8 => " -br 192",
-                    9 => " -br 240",
-                    10 => " -br 256",
-                    11 => " -br 300",
-                    12 => " -br 320",
-                    13 => " -br 360",
-                    14 => " -br 384",
-                    15 => " -br 420",
-                    16 => " -br 504",
-                    _ => " -br 168",
-                };
-            }
-            else
-            {
-                throw new Exception("An error occured.");
-            }
+            Atrac9BitrateProfile[] profiles = radioButton_PS4.Checked
+                ? Ps4Atrac9BitrateProfiles
+                : PsvAtrac9BitrateProfiles;
+            int selectedIndex = comboBox_at9_bitrate.SelectedIndex;
+            int bitrate = selectedIndex >= 0 && selectedIndex < profiles.Length
+                ? profiles[selectedIndex].Bitrate
+                : 168;
+            bitrateAT9 = $" -br {bitrate}";
 
             paramAT9 = RefleshParamAT9();
             textBox_at9_cmd.Text = paramAT9;
+        }
+
+        private void PopulateAtrac9BitrateOptions(Atrac9BitrateProfile[] profiles, int selectedBitrate)
+        {
+            comboBox_at9_bitrate.Items.Clear();
+            foreach (Atrac9BitrateProfile profile in profiles)
+                comboBox_at9_bitrate.Items.Add($"{profile.Bitrate}kbps, {profile.Channels}");
+
+            int selectedIndex = Array.FindIndex(profiles, profile => profile.Bitrate == selectedBitrate);
+            if (selectedIndex < 0)
+                selectedIndex = Array.FindIndex(profiles, profile => profile.Bitrate == 168);
+            if (selectedIndex < 0)
+                selectedIndex = 0;
+
+            comboBox_at9_bitrate.SelectedIndex = selectedIndex;
+            bitrateAT9 = $" -br {profiles[selectedIndex].Bitrate}";
         }
 
         private void ComboBox_at9_sampling_SelectedIndexChanged(object sender, EventArgs e)
@@ -2358,6 +2208,7 @@ namespace ATRACTool_Reloaded
 
         private void Button_OK_Click(object sender, EventArgs e)
         {
+            if (!ValidateAtracdencSettings()) return;
             if (paramAT3.Contains("$InFile $OutFile") != true || paramAT3.Contains("$InFile") != true || paramAT3.Contains("$OutFile") != true)
             {
                 FormMain.DebugWarn("[FormSettings] Save blocked: ATRAC3 parameter is missing $InFile/$OutFile.");
@@ -2467,6 +2318,14 @@ namespace ATRACTool_Reloaded
 
             Common.Config.Entry["ATRAC3_Bitrate"].Value = comboBox_at3_encmethod.SelectedIndex.ToString();
             Common.Config.Entry["ATRAC9_Bitrate"].Value = comboBox_at9_bitrate.SelectedIndex.ToString();
+            Atrac9BitrateProfile[] selectedAtrac9Profiles = radioButton_PS4.Checked
+                ? Ps4Atrac9BitrateProfiles
+                : PsvAtrac9BitrateProfiles;
+            int selectedAtrac9Index = comboBox_at9_bitrate.SelectedIndex;
+            int selectedAtrac9Bitrate = selectedAtrac9Index >= 0 && selectedAtrac9Index < selectedAtrac9Profiles.Length
+                ? selectedAtrac9Profiles[selectedAtrac9Index].Bitrate
+                : 168;
+            Common.Config.Entry["ATRAC9_BitrateValue"].Value = selectedAtrac9Bitrate.ToString();
             Common.Config.Entry["ATRAC9_Sampling"].Value = comboBox_at9_sampling.SelectedIndex.ToString();
             switch (comboBox_at9_sampling.SelectedIndex)
             {
@@ -2861,6 +2720,7 @@ namespace ATRACTool_Reloaded
             Common.Config.Entry["ATRAC9_Params"].Value = paramAT9;
             Config.Entry["Walkman_Params"].Value = paramWalkman;
 
+            SaveAtracdencSettings();
             FormMain.DebugInfo($"[FormSettings] Save started. atracFlag={Generic.ATRACFlag}");
             Config.Save(xmlpath);
             FormMain.DebugInfo("[FormSettings] Save completed.");
@@ -3014,6 +2874,9 @@ namespace ATRACTool_Reloaded
 
         private void RadioButton_PSV_CheckedChanged(object sender, EventArgs e)
         {
+            if (!radioButton_PSV.Checked)
+                return;
+
             if (checkBox_at9_advanced.Checked != false)
             {
                 bex = "";
@@ -3026,50 +2889,21 @@ namespace ATRACTool_Reloaded
                 checkBox_LFE.Checked = false;
                 checkBox_LFE.Enabled = false;
             }
-            comboBox_at9_bitrate.Items.Clear();
-            comboBox_at9_bitrate.Items.Add("48kbps, mono");
-            comboBox_at9_bitrate.Items.Add("60kbps, mono");
-            comboBox_at9_bitrate.Items.Add("72kbps, mono");
-            comboBox_at9_bitrate.Items.Add("84kbps, mono");
-            comboBox_at9_bitrate.Items.Add("96kbps, mono");
-            comboBox_at9_bitrate.Items.Add("120kbps, mono");
-            comboBox_at9_bitrate.Items.Add("144kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("168kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("192kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("256kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("320kbps, stereo");
-            comboBox_at9_bitrate.SelectedIndex = 7;
-            bitrateAT9 = " -br 168";
+            PopulateAtrac9BitrateOptions(PsvAtrac9BitrateProfiles, 168);
         }
 
         private void RadioButton_PS4_CheckedChanged(object sender, EventArgs e)
         {
+            if (!radioButton_PS4.Checked)
+                return;
+
             if (checkBox_at9_advanced.Checked != false)
             {
                 checkBox_bex.Enabled = true;
                 checkBox_wband.Enabled = true;
                 checkBox_LFE.Enabled = true;
             }
-            comboBox_at9_bitrate.Items.Clear();
-            comboBox_at9_bitrate.Items.Add("48kbps, mono");
-            comboBox_at9_bitrate.Items.Add("60kbps, mono");
-            comboBox_at9_bitrate.Items.Add("72kbps, mono");
-            comboBox_at9_bitrate.Items.Add("84kbps, mono");
-            comboBox_at9_bitrate.Items.Add("96kbps, mono");
-            comboBox_at9_bitrate.Items.Add("120kbps, mono");
-            comboBox_at9_bitrate.Items.Add("144kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("168kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("192kbps, stereo");
-            comboBox_at9_bitrate.Items.Add("240kbps, 4ch");
-            comboBox_at9_bitrate.Items.Add("256kbps, 4ch");
-            comboBox_at9_bitrate.Items.Add("300kbps, 5.1ch");
-            comboBox_at9_bitrate.Items.Add("320kbps, 5.1ch");
-            comboBox_at9_bitrate.Items.Add("360kbps, 5.1ch");
-            comboBox_at9_bitrate.Items.Add("384kbps, 5.1ch");
-            comboBox_at9_bitrate.Items.Add("420kbps, 7.1ch");
-            comboBox_at9_bitrate.Items.Add("504kbps, 7.1ch");
-            comboBox_at9_bitrate.SelectedIndex = 7;
-            bitrateAT9 = " -br 168";
+            PopulateAtrac9BitrateOptions(Ps4Atrac9BitrateProfiles, 168);
         }
 
         private string RefleshParamAT3()
@@ -3747,6 +3581,7 @@ namespace ATRACTool_Reloaded
 
         private void FormSettings_FormClosed(object sender, FormClosedEventArgs e)
         {
+            Utils.PictureboxImageDispose(pictureBox_Jacket);
             FormMain.DebugInfo("[FormSettings] Closed.");
         }
     }

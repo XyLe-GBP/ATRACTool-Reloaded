@@ -1,4 +1,5 @@
 ﻿using ATRACTool_Reloaded.Localizable;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Drawing.Imaging;
@@ -381,7 +382,6 @@ namespace ATRACTool_Reloaded
             /// ファイルをWaveに変換したかどうかを判別するための変数
             /// </summary>
             public static bool IsATW = false;
-            public static bool IsATWCancelled = false;
             /// <summary>
             /// 変換先の形式を判別するための変数
             /// </summary>
@@ -433,7 +433,7 @@ namespace ATRACTool_Reloaded
 
             public static string? CurrentWalkmanInputFile;
 
-            public static StreamReader Log = null!;
+            public static string Log = string.Empty;
             public static Exception GlobalException = null!;
             public static Exception CommonException = null!;
             public static bool LPCException = false;
@@ -472,7 +472,7 @@ namespace ATRACTool_Reloaded
             private static readonly HashSet<string> SupportedInputExtensions = new(StringComparer.OrdinalIgnoreCase)
             {
                 ".wav", ".mp3", ".m4a", ".aac", ".aiff", ".alac", ".flac", ".ogg", ".opus", ".wma",
-                ".at3", ".at9", ".aea", ".oma", ".nus3bank", ".nub2"
+                ".at3", ".at9", ".aea", ".oma", ".nus3bank", ".nub2", ".dsf", ".dff"
             };
 
             /// <summary>
@@ -481,41 +481,25 @@ namespace ATRACTool_Reloaded
             /// <param name="URI">http://~ または https://~ から始まるウェブサイトのURL</param>
             public static void OpenURI(string URI)
             {
+                if (!Uri.TryCreate(URI, UriKind.Absolute, out Uri? uri)
+                    || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                {
+                    FormMain.DebugWarn($"[URI] Open skipped because the URI is invalid or unsupported. uri={URI}");
+                    return;
+                }
+
                 try
                 {
-                    FormMain.DebugInfo($"[URI] Opening: {URI}");
-                    Process.Start(URI);
+                    FormMain.DebugInfo($"[URI] Opening: {uri.AbsoluteUri}");
+                    using Process? process = Process.Start(new ProcessStartInfo(uri.AbsoluteUri)
+                    {
+                        UseShellExecute = true
+                    });
                 }
                 catch (Exception ex)
                 {
-                    FormMain.DebugWarn($"[URI] Default open failed. uri={URI}, error={ex.Message}");
-                    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                    {
-                        //Windowsのとき  
-                        URI = URI.Replace("&", "^&");
-                        FormMain.DebugInfo($"[URI] Opening via cmd fallback: {URI}");
-                        Process.Start(new ProcessStartInfo("cmd", $"/c start {URI}") { CreateNoWindow = true });
-                    }
-                    else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-                    {
-                        //Linuxのとき  
-                        FormMain.DebugInfo($"[URI] Opening via xdg-open: {URI}");
-                        Process.Start("xdg-open", URI);
-                    }
-                    else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-                    {
-                        //Macのとき  
-                        FormMain.DebugInfo($"[URI] Opening via open: {URI}");
-                        Process.Start("open", URI);
-                    }
-                    else
-                    {
-                        FormMain.DebugError($"[URI] No supported opener. uri={URI}");
-                        throw;
-                    }
+                    FormMain.DebugError($"[URI] Open failed. uri={uri.AbsoluteUri}, error={ex}");
                 }
-
-                return;
             }
 
             /// <summary>
@@ -872,18 +856,13 @@ namespace ATRACTool_Reloaded
                 };
             }
 
-            public static string LogSplit(StreamReader streamReader)
+            public static string LogSplit(string log)
             {
-                string read = streamReader.ReadToEnd();
-                int pos = read.IndexOf("SCEI");
-                if (pos != -1)
-                {
-                    return read[..pos];
-                }
-                else
-                {
-                    return null!;
-                }
+                if (string.IsNullOrWhiteSpace(log))
+                    return string.Empty;
+
+                int pos = log.IndexOf("SCEI", StringComparison.Ordinal);
+                return (pos >= 0 ? log[..pos] : log).Trim();
             }
 
             /// <summary>
@@ -893,16 +872,26 @@ namespace ATRACTool_Reloaded
             /// <param name="Flag">フラグ</param>
             public static void ShowFolder(string Fullpath, bool Flag = true)
             {
-                if (Flag != false)
+                if (!Flag)
                 {
-                    FormMain.DebugInfo($"[Shell] ShowFolder requested. path={Fullpath}");
-                    Process.Start("EXPLORER.EXE", @"/select,""" + Fullpath + @"""");
+                    FormMain.DebugInfo($"[Shell] ShowFolder skipped by setting. path={Fullpath}");
                     return;
                 }
-                else
+
+                try
                 {
-                    FormMain.DebugWarn($"[Shell] ShowFolder skipped by setting. path={Fullpath}");
-                    return;
+                    string fullPath = Path.GetFullPath(Fullpath);
+                    FormMain.DebugInfo($"[Shell] ShowFolder requested. path={fullPath}");
+                    using Process? process = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = $"/select,\"{fullPath}\"",
+                        UseShellExecute = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    FormMain.DebugWarn($"[Shell] ShowFolder failed. path={Fullpath}, error={ex.Message}");
                 }
             }
 
@@ -923,52 +912,33 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            /// <summary>
-            /// IsATWがtrueならWaveに変換したファイルを削除
-            /// </summary>
-            /// <param name="flag">Generic.IsATW</param>
-            public static void ATWCheck(bool flag, bool IsCancelled = false)
+            public static void ATWCheck(bool flag)
             {
-                string tempAudioPath = Directory.GetCurrentDirectory() + @"\_tempAudio";
-                string tempPath = Directory.GetCurrentDirectory() + @"\_temp";
-                switch (flag)
+                if (flag)
                 {
-                    case true:
+                    // Only a completed import owns these WAVs. Other files can predate this batch.
+                    string folder = Path.Combine(Directory.GetCurrentDirectory(), "_tempAudio");
+                    if (Directory.Exists(folder))
+                    {
+                        foreach (var job in Generic.InputJobs)
                         {
-                            if (IsCancelled)
-                            {
-                                Utils.TryDeleteDirectoryContents(tempAudioPath);
-                                Utils.TryDeleteDirectoryWhenEmpty(tempAudioPath);
-                                Utils.TryDeleteDirectoryContents(tempPath);
-                            }
-                            else
-                            {
-                                if (Generic.OpenFilePaths is not null)
-                                {
-                                    foreach (var file in Generic.OpenFilePaths)
-                                    {
-                                        Utils.TryDeleteFileWithRetry(file);
-                                    }
-                                }
-                                Utils.TryDeleteDirectoryContents(tempAudioPath);
-                                Utils.TryDeleteDirectoryWhenEmpty(tempAudioPath);
-                            }
-                            break;
+                            if (!string.Equals(Path.GetDirectoryName(job.WorkPath), folder, StringComparison.OrdinalIgnoreCase) ||
+                                !string.Equals(Path.GetExtension(job.WorkPath), ".wav", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(job.WorkPath, job.OriginPath, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            TryDeleteFileWithRetry(job.WorkPath);
                         }
-                    case false:
-                        {
-                            break;
-                        }
+                        TryDeleteDirectoryWhenEmpty(folder);
+                    }
                 }
                 Generic.IsOpenMulti = false;
                 Generic.IsATW = false;
-                return;
             }
 
             public static string ATWSuffix()
             {
                 Config.Load(xmlpath);
-                if (bool.Parse(Config.Entry["Save_DeleteHzSuffix"].Value))
+                if (GetBool("Save_DeleteHzSuffix"))
                 {
                     return string.Empty;
                 }
@@ -1182,560 +1152,123 @@ namespace ATRACTool_Reloaded
 
             public static void PictureboxImageDispose(PictureBox pictureBox)
             {
-                if (pictureBox.Image is not null)
-                {
-                    pictureBox.Image.Dispose();
-                    pictureBox.Image = null;
-                }
+                Image? image = pictureBox.Image;
+                pictureBox.Image = null;
+                pictureBox.ImageLocation = null;
+                image?.Dispose();
             }
 
             public static bool GetATRACLooped(int[] ATRACBuffers, int[] LoopsBuffers)
             {
-                if (ATRACBuffers.Length != 3 || LoopsBuffers.Length != 2)
-                {
-                    return false;
-                }
-
-                if (ATRACBuffers[0] != 0 && ATRACBuffers[1] != 0)
-                {
-                    LoopsBuffers[0] = ATRACBuffers[0];
-                    LoopsBuffers[1] = ATRACBuffers[1];
-                    return true;
-                }
-                else
-                {
-                    return false;
-                }
+                return ATRACBuffers is { Length: 3 } &&
+                    TryCopyLoop(ATRACBuffers[0], ATRACBuffers[1], LoopsBuffers);
             }
 
             public static bool GetATRACLoopedMulti(string[] ATRACFiles, int[,] MultiATRACBuffers, int[] LoopsBuffers, uint pos)
             {
-                //uint count = 0, error = 0;
-                if (MultiATRACBuffers.Length != ATRACFiles.Length * 3 || LoopsBuffers.Length != 2)
-                {
-                    return false;
-                }
-
-                if (MultiATRACBuffers[pos, 0] != 0 && MultiATRACBuffers[pos, 1] != 0)
-                {
-                    LoopsBuffers[0] = MultiATRACBuffers[pos, 0];
-                    LoopsBuffers[1] = MultiATRACBuffers[pos, 1];
-                    return true;
-                }
-                else
-                {
-                    return false;
-                }
+                return ATRACFiles != null && MultiATRACBuffers != null &&
+                    MultiATRACBuffers.GetLength(0) == ATRACFiles.Length && MultiATRACBuffers.GetLength(1) == 3 &&
+                    pos < ATRACFiles.Length &&
+                    TryCopyLoop(MultiATRACBuffers[pos, 0], MultiATRACBuffers[pos, 1], LoopsBuffers);
             }
 
-            private static bool ResolveAtrac3Ps3ForMetadata(byte[] sampleRateBytes)
+            private static bool TryCopyLoop(int start, int end, int[] loop)
             {
-                if (sampleRateBytes.Length < 2)
-                    return Generic.IsAT3PS3;
+                if (loop is not { Length: 2 } || start < 0 || end <= start) return false;
+                loop[0] = start;
+                loop[1] = end;
+                return true;
+            }
 
-                return BitConverter.ToUInt16(sampleRateBytes, 0) switch
-                {
-                    44100 => false,
-                    48000 => true,
-                    _ => Generic.IsAT3PS3,
-                };
+            internal static bool HasSfhRiffHeader(ReadOnlySpan<byte> header, long fileLength)
+            {
+                if (header.Length < 28 || !header[..4].SequenceEqual("\0SFH"u8) ||
+                    !header.Slice(16, 4).SequenceEqual("RIFF"u8) || !header.Slice(24, 4).SequenceEqual("WAVE"u8))
+                    return false;
+                long size = BinaryPrimitives.ReadUInt32BigEndian(header[8..]);
+                return size >= 12 && size <= fileLength - 16 &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(header[20..]) + 8L == size;
             }
 
             public static bool ReadMetadatas(string ATRACfile, int[] buffers)
             {
+                if (buffers is not { Length: 3 } || Generic.ReadedATRACFlag is not (0 or 1)) return false;
+                Span<byte> header = stackalloc byte[0x98];
                 try
                 {
-                    if (buffers.Length != 3)
-                    {
+                    using var file = new FileStream(ATRACfile, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+                    if (file.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) != header.Length)
                         return false;
-                    }
-                    
-                    using var fs = new FileStream(ATRACfile, FileMode.Open);
-                    using var br = new BinaryReader(fs);
-
-                    br.BaseStream.Seek(24, SeekOrigin.Begin);
-                    byte[] rsamplelate = br.ReadBytes(2);
-                    bool isAtrac3Ps3 = ResolveAtrac3Ps3ForMetadata(rsamplelate);
-
-                    byte[] chunk;
-                    if (Generic.ReadedATRACFlag == 0 && !isAtrac3Ps3)
+                    if (HasSfhRiffHeader(header, file.Length))
                     {
-                        br.BaseStream.Seek(88, SeekOrigin.Begin);
-                        chunk = br.ReadBytes(4);
+                        header[16..].CopyTo(header);
+                        file.ReadExactly(header[^16..]);
                     }
-                    else
-                    {
-                        br.BaseStream.Seek(92, SeekOrigin.Begin);
-                        chunk = br.ReadBytes(4);
-                    }
-
-                    string chunkstr = Encoding.GetEncoding("US-ASCII").GetString(chunk);
-
-                    if (!string.IsNullOrWhiteSpace(chunkstr) && chunkstr == "smpl") // SampleChunk Found
-                    {
-                        if (Generic.ReadedATRACFlag == 0) // ATRAC3
-                        {
-                            if (isAtrac3Ps3) // PS3
-                            {
-                                br.BaseStream.Seek(144, SeekOrigin.Begin);
-                                byte[] rloop_start = br.ReadBytes(4);
-
-                                br.BaseStream.Seek(148, SeekOrigin.Begin);
-                                byte[] rloop_end = br.ReadBytes(4);
-
-                                buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 3271;
-                                buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 3270;
-                                buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                            }
-                            else // PSP
-                            {
-                                br.BaseStream.Seek(140, SeekOrigin.Begin);
-                                byte[] rloop_start = br.ReadBytes(4);
-
-                                br.BaseStream.Seek(144, SeekOrigin.Begin);
-                                byte[] rloop_end = br.ReadBytes(4);
-
-                                buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 2459;
-                                buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 2458;
-                                buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                            }
-                        }
-                        else if (Generic.ReadedATRACFlag == 1) // ATRAC9
-                        {
-                            br.BaseStream.Seek(144, SeekOrigin.Begin);
-                            byte[] rloop_start = br.ReadBytes(4);
-
-                            br.BaseStream.Seek(148, SeekOrigin.Begin);
-                            byte[] rloop_end = br.ReadBytes(4);
-
-                            if (Generic.IsAT9PS4) // PS4
-                            {
-                                switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                {
-                                    case 12000:
-                                        {
-                                            buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 64;
-                                            buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 63;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 24000:
-                                        {
-                                            buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 128;
-                                            buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 127;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 48000:
-                                        {
-                                            buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 256;
-                                            buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 255;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    default:
-                                        {
-                                            return false;
-                                        }
-                                }
-                            }
-                            else // PSV
-                            {
-                                switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                {
-                                    case 12000:
-                                        {
-                                            buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 64;
-                                            buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 63;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 24000:
-                                        {
-                                            buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 128;
-                                            buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 127;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 48000:
-                                        {
-                                            buffers[0] = BitConverter.ToInt32(rloop_start, 0) - 256;
-                                            buffers[1] = BitConverter.ToInt32(rloop_end, 0) - 255;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    default:
-                                        {
-                                            return false;
-                                        }
-                                }
-                            }
-                        }
-                        else
-                        {
-                            return false;
-                        }
-                    }
-                    else if (!string.IsNullOrWhiteSpace(chunkstr) && chunkstr == "data") // SampleChunk not found
-                    {
-                        if (Generic.ReadedATRACFlag == 0) // ATRAC3
-                        {
-                            if (isAtrac3Ps3) // PS3
-                            {
-                                buffers[0] = 0;
-                                buffers[1] = 0;
-                                buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                            }
-                            else // PSP
-                            {
-                                buffers[0] = 0;
-                                buffers[1] = 0;
-                                buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                            }
-                        }
-                        else if (Generic.ReadedATRACFlag == 1) // ATRAC9
-                        {
-                            if (Generic.IsAT9PS4) // PS4
-                            {
-                                switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                {
-                                    case 12000:
-                                        {
-                                            buffers[0] = 0;
-                                            buffers[1] = 0;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 24000:
-                                        {
-                                            buffers[0] = 0;
-                                            buffers[1] = 0;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 48000:
-                                        {
-                                            buffers[0] = 0;
-                                            buffers[1] = 0;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    default:
-                                        {
-                                            return false;
-                                        }
-                                }
-                            }
-                            else // PSV
-                            {
-                                switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                {
-                                    case 12000:
-                                        {
-                                            buffers[0] = 0;
-                                            buffers[1] = 0;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 24000:
-                                        {
-                                            buffers[0] = 0;
-                                            buffers[1] = 0;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    case 48000:
-                                        {
-                                            buffers[0] = 0;
-                                            buffers[1] = 0;
-                                            buffers[2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                            break;
-                                        }
-                                    default:
-                                        {
-                                            return false;
-                                        }
-                                }
-                            }
-                        }
-                        else
-                        {
-                            return false;
-                        }
-                    }
-                    else
-                    {
-                        return false;
-                    }
-
-                    return true;
                 }
-                catch (Exception e)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
-                    Generic.CommonException = e;
-                    Utils.CreateExceptionLog(e, true);
+                    FormMain.DebugWarn($"[ATRAC] Cannot read metadata. path={ATRACfile}, error={ex.Message}");
                     return false;
                 }
+
+                if (!header[..4].SequenceEqual("RIFF"u8) || !header.Slice(8, 4).SequenceEqual("WAVE"u8))
+                    return false;
+
+                int rate = BinaryPrimitives.ReadUInt16LittleEndian(header[24..]);
+                bool atrac3 = Generic.ReadedATRACFlag == 0;
+                bool ps3 = rate switch { 44100 => false, 48000 => true, _ => Generic.IsAT3PS3 };
+                // ATRAC3 (0x0270) has a shorter fmt chunk than ATRAC3plus.
+                // Use the real fmt/fact lengths when present; older headers may omit fact.
+                int chunk = atrac3 && !ps3 ? 88 : 92;
+                int fmtLength = BinaryPrimitives.ReadInt32LittleEndian(header[16..]);
+                if (header.Slice(12, 4).SequenceEqual("fmt "u8) && fmtLength is 32 or 52)
+                {
+                    int fact = 20 + fmtLength;
+                    int factLength = BinaryPrimitives.ReadInt32LittleEndian(header[(fact + 4)..]);
+                    if (header.Slice(fact, 4).SequenceEqual("fact"u8) && factLength is 8 or 12)
+                        chunk = fact + 8 + factLength;
+                }
+                int delay = atrac3 ? (ps3 ? 3271 : 2459) : rate switch
+                {
+                    12000 => 64,
+                    24000 => 128,
+                    48000 => 256,
+                    _ => 0
+                };
+                if (delay == 0) return false;
+
+                ReadOnlySpan<byte> id = header.Slice(chunk, 4);
+                if (id.SequenceEqual("smpl"u8))
+                {
+                    // smpl uses an inclusive end; the application uses an exclusive end.
+                    buffers[0] = BinaryPrimitives.ReadInt32LittleEndian(header[(chunk + 52)..]) - delay;
+                    buffers[1] = BinaryPrimitives.ReadInt32LittleEndian(header[(chunk + 56)..]) - (delay - 1);
+                }
+                else if (id.SequenceEqual("data"u8))
+                {
+                    buffers[0] = buffers[1] = 0;
+                }
+                else return false;
+
+                buffers[2] = rate;
+                return true;
             }
 
-            /// <summary>
-            /// ATRACの生データを読み取りバッファに保存
-            /// </summary>
-            /// <param name="ATRACfile">ATRACファイル</param>
-            /// <param name="mbuffer">多次元配列バッファ</param>
-            /// <returns></returns>
             public static bool ReadMetadatasMulti(string[] ATRACfile, int[,] mbuffer)
             {
-                try
+                if (ATRACfile == null || mbuffer == null || mbuffer.GetLength(0) != ATRACfile.Length ||
+                    mbuffer.GetLength(1) != 3) return false;
+
+                int[] metadata = new int[3];
+                for (int i = 0; i < ATRACfile.Length; i++)
                 {
-                    if (mbuffer.Length != ATRACfile.Length * 3)
-                    {
-                        return false;
-                    }
-
-                    uint count = 0, error = 0;
-                    foreach (var file in ATRACfile)
-                    {
-                        using var fs = new FileStream(file, FileMode.Open);
-                        using var br = new BinaryReader(fs);
-
-                        br.BaseStream.Seek(24, SeekOrigin.Begin);
-                        byte[] rsamplelate = br.ReadBytes(2);
-                        bool isAtrac3Ps3 = ResolveAtrac3Ps3ForMetadata(rsamplelate);
-
-                        byte[] chunk;
-                        if (Generic.ReadedATRACFlag == 0 && !isAtrac3Ps3)
-                        {
-                            br.BaseStream.Seek(88, SeekOrigin.Begin);
-                            chunk = br.ReadBytes(4);
-                        }
-                        else
-                        {
-                            br.BaseStream.Seek(92, SeekOrigin.Begin);
-                            chunk = br.ReadBytes(4);
-                        }
-
-                        string chunkstr = Encoding.GetEncoding("US-ASCII").GetString(chunk);
-                        if (!string.IsNullOrWhiteSpace(chunkstr) && chunkstr == "smpl") // SampleChunk Found
-                        {
-                            if (Generic.ReadedATRACFlag == 0) // ATRAC3
-                            {
-                                if (isAtrac3Ps3) // PS3
-                                {
-                                    br.BaseStream.Seek(144, SeekOrigin.Begin);
-                                    byte[] rloop_start = br.ReadBytes(4);
-
-                                    br.BaseStream.Seek(148, SeekOrigin.Begin);
-                                    byte[] rloop_end = br.ReadBytes(4);
-
-                                    mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 3271;
-                                    mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 3270;
-                                    mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                }
-                                else // PSP
-                                {
-                                    br.BaseStream.Seek(140, SeekOrigin.Begin);
-                                    byte[] rloop_start = br.ReadBytes(4);
-
-                                    br.BaseStream.Seek(144, SeekOrigin.Begin);
-                                    byte[] rloop_end = br.ReadBytes(4);
-
-                                    mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 2459;
-                                    mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 2458;
-                                    mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                }
-                            }
-                            else if (Generic.ReadedATRACFlag == 1) // ATRAC9
-                            {
-                                br.BaseStream.Seek(144, SeekOrigin.Begin);
-                                byte[] rloop_start = br.ReadBytes(4);
-
-                                br.BaseStream.Seek(148, SeekOrigin.Begin);
-                                byte[] rloop_end = br.ReadBytes(4);
-
-                                if (Generic.IsAT9PS4) // PS4
-                                {
-                                    switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                    {
-                                        case 12000:
-                                            {
-                                                mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 64;
-                                                mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 63;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 24000:
-                                            {
-                                                mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 128;
-                                                mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 127;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 48000:
-                                            {
-                                                mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 256;
-                                                mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 255;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        default:
-                                            {
-                                                error++;
-                                                break;
-                                            }
-                                    }
-                                }
-                                else // PSV
-                                {
-                                    switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                    {
-                                        case 12000:
-                                            {
-                                                mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 64;
-                                                mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 63;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 24000:
-                                            {
-                                                mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 128;
-                                                mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 127;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 48000:
-                                            {
-                                                mbuffer[count, 0] = BitConverter.ToInt32(rloop_start, 0) - 256;
-                                                mbuffer[count, 1] = BitConverter.ToInt32(rloop_end, 0) - 255;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        default:
-                                            {
-                                                error++;
-                                                break;
-                                            }
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                error++;
-                            }
-                            count++;
-                        }
-                        else if (!string.IsNullOrWhiteSpace(chunkstr) && chunkstr == "data") // SampleChunk not found
-                        {
-                            if (Generic.ReadedATRACFlag == 0) // ATRAC3
-                            {
-                                if (isAtrac3Ps3) // PS3
-                                {
-                                    mbuffer[count, 0] = 0;
-                                    mbuffer[count, 1] = 0;
-                                    mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                }
-                                else // PSP
-                                {
-                                    mbuffer[count, 0] = 0;
-                                    mbuffer[count, 1] = 0;
-                                    mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                }
-                            }
-                            else if (Generic.ReadedATRACFlag == 1) // ATRAC9
-                            {
-                                if (Generic.IsAT9PS4) // PS4
-                                {
-                                    switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                    {
-                                        case 12000:
-                                            {
-                                                mbuffer[count, 0] = 0;
-                                                mbuffer[count, 1] = 0;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 24000:
-                                            {
-                                                mbuffer[count, 0] = 0;
-                                                mbuffer[count, 1] = 0;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 48000:
-                                            {
-                                                mbuffer[count, 0] = 0;
-                                                mbuffer[count, 1] = 0;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        default:
-                                            {
-                                                error++;
-                                                break;
-                                            }
-                                    }
-                                }
-                                else // PSV
-                                {
-                                    switch (BitConverter.ToUInt16(rsamplelate, 0))
-                                    {
-                                        case 12000:
-                                            {
-                                                mbuffer[count, 0] = 0;
-                                                mbuffer[count, 1] = 0;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 24000:
-                                            {
-                                                mbuffer[count, 0] = 0;
-                                                mbuffer[count, 1] = 0;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        case 48000:
-                                            {
-                                                mbuffer[count, 0] = 0;
-                                                mbuffer[count, 1] = 0;
-                                                mbuffer[count, 2] = BitConverter.ToUInt16(rsamplelate, 0);
-                                                break;
-                                            }
-                                        default:
-                                            {
-                                                error++;
-                                                break;
-                                            }
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                error++;
-                            }
-                            count++;
-                        }
-                        else
-                        {
-                            return false;
-                        }
-                    }
-                    
-                    if (error != 0)
-                    {
-                        return false;
-                    }
-                    else
-                    {
-                        return true;
-                    }
-                        
+                    if (!ReadMetadatas(ATRACfile[i], metadata)) return false;
+                    mbuffer[i, 0] = metadata[0];
+                    mbuffer[i, 1] = metadata[1];
+                    mbuffer[i, 2] = metadata[2];
                 }
-                catch (Exception e)
-                {
-                    Generic.CommonException = e;
-                    Utils.CreateExceptionLog(e, true);
-                    return false;
-                }
+                return true;
             }
 
             /// <summary>
@@ -2125,12 +1658,13 @@ namespace ATRACTool_Reloaded
                 {
                     FormMain.DebugInfo($"[Config] Loading config. path={xmlpath}");
                     Config.Load(xmlpath);
-                    InitConfig();
+                    bool upgraded = ApplyMissingDefaults();
                     if (!ValidateConfigValues(out string validationError))
                     {
                         throw new FormatException(validationError);
                     }
 
+                    if (upgraded) Config.Save(xmlpath);
                     FormMain.DebugInfo($"[Config] Config loaded and validated. path={xmlpath}");
                     return false;
                 }
@@ -2152,9 +1686,10 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            private static bool ValidateConfigValues(out string error)
+            internal static bool ValidateConfigValues(out string error, ConfigEntry? candidate = null)
             {
                 error = string.Empty;
+                ConfigEntry entry = candidate ?? Config.Entry;
 
                 string[] boolKeys =
                 [
@@ -2179,7 +1714,7 @@ namespace ATRACTool_Reloaded
                     "Walkman_FixSongInformation",
                     "Check_Update",
                     "HideSplash",
-                    "DisablePreviewWarning",
+
                     "ATRACEncodeSource",
                     "SplashImage",
                     "WindowDebug_BackgroundImage",
@@ -2192,11 +1727,11 @@ namespace ATRACTool_Reloaded
                     "LPCMultipleStreamAlwaysWASAPIorASIO",
                     "SmoothSamples",
                     "PlaybackATRAC",
-                    "PlaybackMiniDisc",
+                    "PlaybackNus3Bank",
                     "FasterATRAC",
                     "FixedConvert",
                     "ForceConvertWaveOnly",
-                    "UseParallelMethod",
+
                     "Debugmode"
                 ];
 
@@ -2206,6 +1741,7 @@ namespace ATRACTool_Reloaded
                     "ATRAC9_Console",
                     "ATRAC3_Bitrate",
                     "ATRAC9_Bitrate",
+                    "ATRAC9_BitrateValue",
                     "ATRAC9_Sampling",
                     "ATRAC9_SamplingValue",
                     "Walkman_EveryFmt_OutputFmt",
@@ -2237,7 +1773,7 @@ namespace ATRACTool_Reloaded
                     "WASAPILatencySharedValue",
                     "WASAPILatencyExclusived",
                     "WASAPILatencyExclusivedValue",
-                    "PlaybackThreadCount"
+
                 ];
 
                 string[] optionalDateKeys =
@@ -2248,7 +1784,7 @@ namespace ATRACTool_Reloaded
 
                 foreach (string key in boolKeys)
                 {
-                    if (!bool.TryParse(Config.Entry[key].Value, out _))
+                    if (!bool.TryParse(entry[key].Value, out _))
                     {
                         error = $"Invalid boolean config value: {key}";
                         return false;
@@ -2257,7 +1793,7 @@ namespace ATRACTool_Reloaded
 
                 foreach (string key in requiredIntKeys)
                 {
-                    if (!int.TryParse(Config.Entry[key].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                    if (!int.TryParse(entry[key].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
                     {
                         error = $"Invalid integer config value: {key}";
                         return false;
@@ -2266,7 +1802,7 @@ namespace ATRACTool_Reloaded
 
                 foreach (string key in optionalIntKeys)
                 {
-                    string value = Config.Entry[key].Value;
+                    string value = entry[key].Value;
                     if (!string.IsNullOrWhiteSpace(value)
                         && !int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
                     {
@@ -2277,7 +1813,7 @@ namespace ATRACTool_Reloaded
 
                 foreach (string key in requiredUIntKeys)
                 {
-                    if (!uint.TryParse(Config.Entry[key].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                    if (!uint.TryParse(entry[key].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
                     {
                         error = $"Invalid unsigned integer config value: {key}";
                         return false;
@@ -2286,13 +1822,77 @@ namespace ATRACTool_Reloaded
 
                 foreach (string key in optionalDateKeys)
                 {
-                    string value = Config.Entry[key].Value;
+                    string value = entry[key].Value;
                     if (!string.IsNullOrWhiteSpace(value)
                         && !DateTime.TryParse(value, CultureInfo.CurrentCulture, DateTimeStyles.None, out _))
                     {
                         error = $"Invalid date config value: {key}";
                         return false;
                     }
+                }
+
+                (string Key, int Minimum, int Maximum)[] rangedIntKeys =
+                [
+                    ("ATRAC3_Console", -1, 1),
+                    ("ATRAC9_Console", -1, 1),
+                    ("ATRAC3_Bitrate", 0, 15),
+                    ("ATRAC9_Bitrate", 0, 19),
+                    ("ATRAC9_BitrateValue", 36, 672),
+                    ("ATRAC9_Sampling", 0, 2),
+                    ("Walkman_EveryFmt_OutputFmt", 0, 8),
+                    ("Walkman_EveryFmt_DecodeFmt", 0, 2),
+                    ("Walkman_LyricsMode", 0, 4),
+                    ("Walkman_LinerNotesMode", 0, 4),
+                    ("Walkman_JacketMode", 0, 3),
+                    ("MiniDisc_Mode", 0, 2),
+                    ("ToolStrip", 0, 4)
+                ];
+
+                foreach ((string key, int minimum, int maximum) in rangedIntKeys)
+                {
+                    int value = int.Parse(entry[key].Value, CultureInfo.InvariantCulture);
+                    if (value < minimum || value > maximum)
+                    {
+                        error = $"Config value is outside the supported range: {key}={value}";
+                        return false;
+                    }
+                }
+
+                (string Key, uint Maximum)[] rangedUIntKeys =
+                [
+                    ("LPCPlaybackMethod", 3),
+                    ("LPCMultipleStreamPlaybackMethod", 2),
+                    ("DirectSoundBuffers", 3),
+                    ("DirectSoundLatency", 8),
+                    ("WASAPILatencyShared", 7),
+                    ("WASAPILatencyExclusived", 7),
+
+                ];
+
+                foreach ((string key, uint maximum) in rangedUIntKeys)
+                {
+                    uint value = uint.Parse(entry[key].Value, CultureInfo.InvariantCulture);
+                    if (value > maximum && !(key == "LPCMultipleStreamPlaybackMethod" && value == 65535 &&
+                        !bool.Parse(entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value)))
+                    {
+                        error = $"Config value is outside the supported range: {key}={value}";
+                        return false;
+                    }
+                }
+
+                int samplingValue = int.Parse(entry["ATRAC9_SamplingValue"].Value, CultureInfo.InvariantCulture);
+                if (samplingValue is not (12000 or 24000 or 48000))
+                {
+                    error = $"Unsupported ATRAC9 sampling value: {samplingValue}";
+                    return false;
+                }
+
+                int bitrateValue = int.Parse(entry["ATRAC9_BitrateValue"].Value, CultureInfo.InvariantCulture);
+                int[] supportedBitrates = [36, 48, 60, 72, 84, 96, 120, 144, 168, 192, 240, 288, 300, 336, 360, 384, 420, 480, 504, 672];
+                if (!supportedBitrates.Contains(bitrateValue))
+                {
+                    error = $"Unsupported ATRAC9 bitrate value: {bitrateValue}";
+                    return false;
                 }
 
                 return true;
@@ -2345,276 +1945,309 @@ namespace ATRACTool_Reloaded
             /// </summary>
             public static void InitConfig()
             {
+                ApplyMissingDefaults();
+                Config.Save(xmlpath);
+            }
+
+            private static bool ApplyMissingDefaults()
+            {
+                bool changed = false;
+                bool NeedsDefault(string key)
+                {
+                    if (Config.Entry.Find(key)?.Value != null) return false;
+                    changed = true;
+                    return true;
+                }
                 FormMain.DebugInfo("[Config] Applying default values for missing settings.");
-                if (Config.Entry["ATRAC3_Console"].Value == null) // ATRAC3 コンソール (int)
+                if (NeedsDefault("ATRAC3_Console")) // ATRAC3 コンソール (int)
                 {
                     Config.Entry["ATRAC3_Console"].Value = "0";
                 }
-                if (Config.Entry["ATRAC9_Console"].Value == null) // ATRAC9 コンソール (int)
+                if (NeedsDefault("ATRAC9_Console")) // ATRAC9 コンソール (int)
                 {
                     Config.Entry["ATRAC9_Console"].Value = "0";
                 }
-                if (Config.Entry["ATRAC3_Bitrate"].Value == null) // ATRAC3 ビットレート (int)
+                if (NeedsDefault("ATRAC3_Bitrate")) // ATRAC3 ビットレート (int)
                 {
                     Config.Entry["ATRAC3_Bitrate"].Value = "7";
                 }
-                if (Config.Entry["ATRAC9_Bitrate"].Value == null) // ATRAC9 ビットレート (int)
+                if (NeedsDefault("ATRAC9_Bitrate")) // ATRAC9 ビットレート (int)
                 {
                     Config.Entry["ATRAC9_Bitrate"].Value = "7";
                 }
-                if (Config.Entry["ATRAC9_Sampling"].Value == null) // ATRAC9 サンプリング周波数 (int)
+                if (NeedsDefault("ATRAC9_BitrateValue")) // ATRAC9 ビットレート値 (kbps)
+                {
+                    int console = GetInt("ATRAC9_Console", 0);
+                    int legacyIndex = GetInt("ATRAC9_Bitrate", 7);
+                    int[] legacyPsvBitrates = [48, 60, 72, 84, 96, 120, 144, 168, 192, 256, 320];
+                    int[] legacyPs4Bitrates = [48, 60, 72, 84, 96, 120, 144, 168, 192, 240, 256, 300, 320, 360, 384, 420, 504];
+                    int[] legacyBitrates = console == 1 ? legacyPs4Bitrates : legacyPsvBitrates;
+                    int migratedBitrate = legacyIndex >= 0 && legacyIndex < legacyBitrates.Length
+                        ? legacyBitrates[legacyIndex]
+                        : 168;
+                    int[] supportedBitrates = console == 1
+                        ? [36, 48, 60, 72, 84, 96, 120, 144, 168, 192, 240, 288, 300, 336, 360, 384, 420, 480, 504, 672]
+                        : [36, 48, 60, 72, 84, 96, 120, 144, 168, 192];
+                    if (!supportedBitrates.Contains(migratedBitrate))
+                    {
+                        FormMain.DebugWarn($"[Config] Unsupported legacy ATRAC9 bitrate was replaced. console={console}, bitrate={migratedBitrate}, replacement=168");
+                        migratedBitrate = 168;
+                    }
+                    Config.Entry["ATRAC9_BitrateValue"].Value = migratedBitrate.ToString(CultureInfo.InvariantCulture);
+                }
+                if (NeedsDefault("ATRAC9_Sampling")) // ATRAC9 サンプリング周波数 (int)
                 {
                     Config.Entry["ATRAC9_Sampling"].Value = "2";
                 }
-                if (Config.Entry["ATRAC9_SamplingValue"].Value == null) // ATRAC9 サンプリング周波数値 (int)
+                if (NeedsDefault("ATRAC9_SamplingValue")) // ATRAC9 サンプリング周波数値 (int)
                 {
                     Config.Entry["ATRAC9_SamplingValue"].Value = "48000";
                 }
-                if (Config.Entry["ATRAC3_LoopSound"].Value == null)　// ATRAC3 ループ (bool)
+                if (NeedsDefault("ATRAC3_LoopSound"))　// ATRAC3 ループ (bool)
                 {
                     Config.Entry["ATRAC3_LoopSound"].Value = "false";
                 }
-                if (Config.Entry["ATRAC3_LoopPoint"].Value == null) // ATRAC3 ループポイント (bool)
+                if (NeedsDefault("ATRAC3_LoopPoint")) // ATRAC3 ループポイント (bool)
                 {
                     Config.Entry["ATRAC3_LoopPoint"].Value = "false";
                 }
-                if (Config.Entry["ATRAC3_LoopStart_Samples"].Value == null) // ATRAC3 ループスタート (string)
+                if (NeedsDefault("ATRAC3_LoopStart_Samples")) // ATRAC3 ループスタート (string)
                 {
                     Config.Entry["ATRAC3_LoopStart_Samples"].Value = "";
                 }
-                if (Config.Entry["ATRAC3_LoopEnd_Samples"].Value == null) // ATRAC3 ループエンド (string)
+                if (NeedsDefault("ATRAC3_LoopEnd_Samples")) // ATRAC3 ループエンド (string)
                 {
                     Config.Entry["ATRAC3_LoopEnd_Samples"].Value = "";
                 }
-                if (Config.Entry["ATRAC3_LoopTime"].Value == null) // ATRAC3 ループ回数指定 (bool)
+                if (NeedsDefault("ATRAC3_LoopTime")) // ATRAC3 ループ回数指定 (bool)
                 {
                     Config.Entry["ATRAC3_LoopTime"].Value = "false";
                 }
-                if (Config.Entry["ATRAC3_LoopTimes"].Value == null) // ATRAC3 ループ回数 (string)
+                if (NeedsDefault("ATRAC3_LoopTimes")) // ATRAC3 ループ回数 (string)
                 {
                     Config.Entry["ATRAC3_LoopTimes"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_LoopSound"].Value == null) // ATRAC9 ループ (bool)
+                if (NeedsDefault("ATRAC9_LoopSound")) // ATRAC9 ループ (bool)
                 {
                     Config.Entry["ATRAC9_LoopSound"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_LoopPoint"].Value == null)  // ATRAC9 ループポイント (bool)
+                if (NeedsDefault("ATRAC9_LoopPoint"))  // ATRAC9 ループポイント (bool)
                 {
                     Config.Entry["ATRAC9_LoopPoint"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_LoopStart_Samples"].Value == null) // ATRAC9 ループスタート (string)
+                if (NeedsDefault("ATRAC9_LoopStart_Samples")) // ATRAC9 ループスタート (string)
                 {
                     Config.Entry["ATRAC9_LoopStart_Samples"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_LoopEnd_Samples"].Value == null) // ATRAC9 ループエンド (string)
+                if (NeedsDefault("ATRAC9_LoopEnd_Samples")) // ATRAC9 ループエンド (string)
                 {
                     Config.Entry["ATRAC9_LoopEnd_Samples"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_LoopTime"].Value == null) // ATRAC9 ループ回数指定 (bool)
+                if (NeedsDefault("ATRAC9_LoopTime")) // ATRAC9 ループ回数指定 (bool)
                 {
                     Config.Entry["ATRAC9_LoopTime"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_LoopTimes"].Value == null) // ATRAC9 ループ回数 (string)
+                if (NeedsDefault("ATRAC9_LoopTimes")) // ATRAC9 ループ回数 (string)
                 {
                     Config.Entry["ATRAC9_LoopTimes"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_LoopList"].Value == null) // ATRAC9 ループリスト使用 (bool)
+                if (NeedsDefault("ATRAC9_LoopList")) // ATRAC9 ループリスト使用 (bool)
                 {
                     Config.Entry["ATRAC9_LoopList"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_LoopListFile"].Value == null) // ATRAC9 ループリストファイル (string)
+                if (NeedsDefault("ATRAC9_LoopListFile")) // ATRAC9 ループリストファイル (string)
                 {
                     Config.Entry["ATRAC9_LoopListFile"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_Advanced"].Value == null) // ATRAC9 高度な設定 (bool)
+                if (NeedsDefault("ATRAC9_Advanced")) // ATRAC9 高度な設定 (bool)
                 {
                     Config.Entry["ATRAC9_Advanced"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_EncodeType"].Value == null) // ATARC9 エンコード方式指定 (bool)
+                if (NeedsDefault("ATRAC9_EncodeType")) // ATARC9 エンコード方式指定 (bool)
                 {
                     Config.Entry["ATRAC9_EncodeType"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_EncodeTypeIndex"].Value == null) // ATARC9 エンコード方式 (int)
+                if (NeedsDefault("ATRAC9_EncodeTypeIndex")) // ATARC9 エンコード方式 (int)
                 {
                     Config.Entry["ATRAC9_EncodeTypeIndex"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_AdvancedBand"].Value == null) // ATRAC9 高度なバンド (bool)
+                if (NeedsDefault("ATRAC9_AdvancedBand")) // ATRAC9 高度なバンド (bool)
                 {
                     Config.Entry["ATRAC9_AdvancedBand"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_NbandsIndex"].Value == null) // ATRAC9 NBand (int)
+                if (NeedsDefault("ATRAC9_NbandsIndex")) // ATRAC9 NBand (int)
                 {
                     Config.Entry["ATRAC9_NbandsIndex"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_IsbandIndex"].Value == null) // ATRAC9 Isband (int)
+                if (NeedsDefault("ATRAC9_IsbandIndex")) // ATRAC9 Isband (int)
                 {
                     Config.Entry["ATRAC9_IsbandIndex"].Value = "";
                 }
-                if (Config.Entry["ATRAC9_DualEncode"].Value == null) // ATRAC9 デュアルエンコードモード (bool)
+                if (NeedsDefault("ATRAC9_DualEncode")) // ATRAC9 デュアルエンコードモード (bool)
                 {
                     Config.Entry["ATRAC9_DualEncode"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_SuperFrameEncode"].Value == null) // ATRAC9 スーパーフレームエンコード (bool)
+                if (NeedsDefault("ATRAC9_SuperFrameEncode")) // ATRAC9 スーパーフレームエンコード (bool)
                 {
                     Config.Entry["ATRAC9_SuperFrameEncode"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_WideBand"].Value == null) // ATRAC9 WideBand (bool)
+                if (NeedsDefault("ATRAC9_WideBand")) // ATRAC9 WideBand (bool)
                 {
                     Config.Entry["ATRAC9_WideBand"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_BandExtension"].Value == null) // ATRAC9 BandExtension (bool)
+                if (NeedsDefault("ATRAC9_BandExtension")) // ATRAC9 BandExtension (bool)
                 {
                     Config.Entry["ATRAC9_BandExtension"].Value = "false";
                 }
-                if (Config.Entry["ATRAC9_LFE_SuperLowCut"].Value == null) // ATRAC9 LFE (bool)
+                if (NeedsDefault("ATRAC9_LFE_SuperLowCut")) // ATRAC9 LFE (bool)
                 {
                     Config.Entry["ATRAC9_LFE_SuperLowCut"].Value = "false";
                 }
-                if (Config.Entry["LPC_Create"].Value == null) // ループポイントクリエーター (bool)
+                if (NeedsDefault("LPC_Create")) // ループポイントクリエーター (bool)
                 {
                     Config.Entry["LPC_Create"].Value = "false";
                 }
-                if (Config.Entry["ATRAC3_Params"].Value == null) // ATRAC3 引数 (string)
+                if (NeedsDefault("ATRAC3_Params")) // ATRAC3 引数 (string)
                 {
                     Config.Entry["ATRAC3_Params"].Value = "at3tool -e -br 128 $InFile $OutFile";
                 }
-                if (Config.Entry["ATRAC9_Params"].Value == null) // ATRAC9 引数 (string)
+                if (NeedsDefault("ATRAC9_Params")) // ATRAC9 引数 (string)
                 {
                     Config.Entry["ATRAC9_Params"].Value = "at9tool -e -br 168 -fs 48000 $InFile $OutFile";
                 }
-                if (Config.Entry["Walkman_Params"].Value == null) // Walkman 引数 (string)
+                if (NeedsDefault("Walkman_Params")) // Walkman 引数 (string)
                 {
                     Config.Entry["Walkman_Params"].Value = "traconv --Convert --FileType OMA3 --BitRate -1 --Output $OutFile $InFile";
                 }
-                if (Config.Entry["Walkman_EveryFmt"].Value == null) // Walkman 常に形式固定
+                if (NeedsDefault("Walkman_EveryFmt")) // Walkman 常に形式固定
                 {
                     Config.Entry["Walkman_EveryFmt"].Value = "false";
                 }
-                if (Config.Entry["Walkman_Unattended"].Value == null) // Walkman 無人（確認ダイアログを出さない）
+                if (NeedsDefault("Walkman_Unattended")) // Walkman 無人（確認ダイアログを出さない）
                 {
                     Config.Entry["Walkman_Unattended"].Value = "false";
                 }
-                if (Config.Entry["Walkman_EveryFmt_OutputFmt"].Value == null) // Walkman 出力フォーマット
+                if (NeedsDefault("Walkman_EveryFmt_OutputFmt")) // Walkman 出力フォーマット
                 {
                     Config.Entry["Walkman_EveryFmt_OutputFmt"].Value = "1";
                 }
-                if (Config.Entry["Walkman_EveryFmt_DecodeFmt"].Value == null) // Walkman デコードフォーマット
+                if (NeedsDefault("Walkman_EveryFmt_DecodeFmt")) // Walkman デコードフォーマット
                 {
                     Config.Entry["Walkman_EveryFmt_DecodeFmt"].Value = "0";
                 }
-                if (Config.Entry["Walkman_FixSongInformation"].Value == null) // Walkman 楽曲情報固定
+                if (NeedsDefault("Walkman_FixSongInformation")) // Walkman 楽曲情報固定
                 {
                     Config.Entry["Walkman_FixSongInformation"].Value = "false";
                 }
-                if (Config.Entry["Walkman_FileType"].Value == null) // Walkman ファイル形式
+                if (NeedsDefault("Walkman_FileType")) // Walkman ファイル形式
                 {
                     Config.Entry["Walkman_FileType"].Value = "OMA3";
                 }
-                if (Config.Entry["Walkman_Bitrate"].Value == null) // Walkman ビットレート
+                if (NeedsDefault("Walkman_Bitrate")) // Walkman ビットレート
                 {
                     Config.Entry["Walkman_Bitrate"].Value = "";
                 }
-                if (Config.Entry["Walkman_Title"].Value == null) // Walkman タイトル
+                if (NeedsDefault("Walkman_Title")) // Walkman タイトル
                 {
                     Config.Entry["Walkman_Title"].Value = "";
                 }
-                if (Config.Entry["Walkman_SortTitle"].Value == null) // Walkman SortTitle
+                if (NeedsDefault("Walkman_SortTitle")) // Walkman SortTitle
                 {
                     Config.Entry["Walkman_SortTitle"].Value = "";
                 }
-                if (Config.Entry["Walkman_SubTitle"].Value == null) // Walkman SubTitle
+                if (NeedsDefault("Walkman_SubTitle")) // Walkman SubTitle
                 {
                     Config.Entry["Walkman_SubTitle"].Value = "";
                 }
-                if (Config.Entry["Walkman_SortSubTitle"].Value == null) // Walkman SortSubTitle
+                if (NeedsDefault("Walkman_SortSubTitle")) // Walkman SortSubTitle
                 {
                     Config.Entry["Walkman_SortSubTitle"].Value = "";
                 }
-                if (Config.Entry["Walkman_Artist"].Value == null) // Walkman Artist
+                if (NeedsDefault("Walkman_Artist")) // Walkman Artist
                 {
                     Config.Entry["Walkman_Artist"].Value = "";
                 }
-                if (Config.Entry["Walkman_SortArtist"].Value == null) // Walkman SortArtist
+                if (NeedsDefault("Walkman_SortArtist")) // Walkman SortArtist
                 {
                     Config.Entry["Walkman_SortArtist"].Value = "";
                 }
-                if (Config.Entry["Walkman_ArtistURL"].Value == null) // Walkman ArtistURL
+                if (NeedsDefault("Walkman_ArtistURL")) // Walkman ArtistURL
                 {
                     Config.Entry["Walkman_ArtistURL"].Value = "";
                 }
-                if (Config.Entry["Walkman_Album"].Value == null) // Walkman Album
+                if (NeedsDefault("Walkman_Album")) // Walkman Album
                 {
                     Config.Entry["Walkman_Album"].Value = "";
                 }
-                if (Config.Entry["Walkman_SortAlbum"].Value == null) // Walkman SortAlbum
+                if (NeedsDefault("Walkman_SortAlbum")) // Walkman SortAlbum
                 {
                     Config.Entry["Walkman_SortAlbum"].Value = "";
                 }
-                if (Config.Entry["Walkman_AlbumArtist"].Value == null) // Walkman AlbumArtist
+                if (NeedsDefault("Walkman_AlbumArtist")) // Walkman AlbumArtist
                 {
                     Config.Entry["Walkman_AlbumArtist"].Value = "";
                 }
-                if (Config.Entry["Walkman_SortAlbumArtist"].Value == null) // Walkman SortAlbumArtist
+                if (NeedsDefault("Walkman_SortAlbumArtist")) // Walkman SortAlbumArtist
                 {
                     Config.Entry["Walkman_SortAlbumArtist"].Value = "";
                 }
-                if (Config.Entry["Walkman_Genre"].Value == null) // Walkman Genre
+                if (NeedsDefault("Walkman_Genre")) // Walkman Genre
                 {
                     Config.Entry["Walkman_Genre"].Value = "";
                 }
-                if (Config.Entry["Walkman_Composer"].Value == null) // Walkman Composer
+                if (NeedsDefault("Walkman_Composer")) // Walkman Composer
                 {
                     Config.Entry["Walkman_Composer"].Value = "";
                 }
-                if (Config.Entry["Walkman_Lyricist"].Value == null) // Walkman Lyricist
+                if (NeedsDefault("Walkman_Lyricist")) // Walkman Lyricist
                 {
                     Config.Entry["Walkman_Lyricist"].Value = "";
                 }
-                if (Config.Entry["Walkman_TrackNumber"].Value == null) // Walkman TrackNumber
+                if (NeedsDefault("Walkman_TrackNumber")) // Walkman TrackNumber
                 {
                     Config.Entry["Walkman_TrackNumber"].Value = "";
                 }
-                if (Config.Entry["Walkman_TotalTracks"].Value == null) // Walkman TotalTracks
+                if (NeedsDefault("Walkman_TotalTracks")) // Walkman TotalTracks
                 {
                     Config.Entry["Walkman_TotalTracks"].Value = "";
                 }
-                if (Config.Entry["Walkman_Release"].Value == null) // Walkman Release
+                if (NeedsDefault("Walkman_Release")) // Walkman Release
                 {
                     Config.Entry["Walkman_Release"].Value = "";
                 }
-                if (Config.Entry["Walkman_Import"].Value == null) // Walkman Import
+                if (NeedsDefault("Walkman_Import")) // Walkman Import
                 {
                     Config.Entry["Walkman_Import"].Value = "";
                 }
-                if (Config.Entry["Walkman_Duration"].Value == null) // Walkman Duration
+                if (NeedsDefault("Walkman_Duration")) // Walkman Duration
                 {
                     Config.Entry["Walkman_Duration"].Value = "";
                 }
-                if (Config.Entry["Walkman_MilliSecond"].Value == null) // Walkman MilliSecond
+                if (NeedsDefault("Walkman_MilliSecond")) // Walkman MilliSecond
                 {
                     Config.Entry["Walkman_MilliSecond"].Value = "";
                 }
-                if (Config.Entry["Walkman_Lyrics"].Value == null) // Walkman Lyrics
+                if (NeedsDefault("Walkman_Lyrics")) // Walkman Lyrics
                 {
                     Config.Entry["Walkman_Lyrics"].Value = "";
                 }
-                if (Config.Entry["Walkman_LyricsMode"].Value == null) // Walkman LyricsMode
+                if (NeedsDefault("Walkman_LyricsMode")) // Walkman LyricsMode
                 {
                     Config.Entry["Walkman_LyricsMode"].Value = "3";
                 }
-                if (Config.Entry["Walkman_LinerNotes"].Value == null) // Walkman LinerNotes
+                if (NeedsDefault("Walkman_LinerNotes")) // Walkman LinerNotes
                 {
                     Config.Entry["Walkman_LinerNotes"].Value = "";
                 }
-                if (Config.Entry["Walkman_LinerNotesMode"].Value == null) // Walkman LinerNotesMode
+                if (NeedsDefault("Walkman_LinerNotesMode")) // Walkman LinerNotesMode
                 {
                     Config.Entry["Walkman_LinerNotesMode"].Value = "3";
                 }
-                if (Config.Entry["Walkman_Jacket"].Value == null) // Walkman Jacket
+                if (NeedsDefault("Walkman_Jacket")) // Walkman Jacket
                 {
                     Config.Entry["Walkman_Jacket"].Value = "";
                 }
-                if (Config.Entry["Walkman_JacketMode"].Value == null) // Walkman JacketMode
+                if (NeedsDefault("Walkman_JacketMode")) // Walkman JacketMode
                 {
                     Config.Entry["Walkman_JacketMode"].Value = "3";
                 }
@@ -2622,187 +2255,189 @@ namespace ATRACTool_Reloaded
                 // 設定ダイアログ
 
                 // General 項目
-                if (Config.Entry["Check_Update"].Value == null) // アップデートを確認 (bool)
+                if (NeedsDefault("Check_Update")) // アップデートを確認 (bool)
                 {
                     Config.Entry["Check_Update"].Value = "true";
                 }
-                if (Config.Entry["HideSplash"].Value == null) // スプラッシュスクリーンを無効化 (bool)
+                if (NeedsDefault("HideSplash")) // スプラッシュスクリーンを無効化 (bool)
                 {
                     Config.Entry["HideSplash"].Value = "false";
                 }
-                if (Config.Entry["DisablePreviewWarning"].Value == null) // 警告メッセージ無効化 (bool)
-                {
-                    Config.Entry["DisablePreviewWarning"].Value = "false";
-                }
-                if (Config.Entry["ATRACEncodeSource"].Value == null) // ATRACをエンコード用ソースとして読み込み (bool)
+                if (NeedsDefault("ATRACEncodeSource")) // ATRACをエンコード用ソースとして読み込み (bool)
                 {
                     Config.Entry["ATRACEncodeSource"].Value = "false";
                 }
-                if (Config.Entry["SplashImage"].Value == null) // スプラッシュスクリーン画像 (bool)
+                if (NeedsDefault("SplashImage")) // スプラッシュスクリーン画像 (bool)
                 {
                     Config.Entry["SplashImage"].Value = "false";
                 }
-                if (Config.Entry["SplashImage_Path"].Value == null) // スプラッシュスクリーン画像パス (string)
+                if (NeedsDefault("SplashImage_Path")) // スプラッシュスクリーン画像パス (string)
                 {
                     Config.Entry["SplashImage_Path"].Value = "";
                 }
-                if (Config.Entry["WindowDebug_BackgroundImage"].Value == null) // WindowDebug 背景画像 (bool)
+                if (NeedsDefault("WindowDebug_BackgroundImage")) // WindowDebug 背景画像 (bool)
                 {
                     Config.Entry["WindowDebug_BackgroundImage"].Value = "false";
                 }
-                if (Config.Entry["WindowDebug_BackgroundImage_Path"].Value == null) // WindowDebug 背景画像パス (string)
+                if (NeedsDefault("WindowDebug_BackgroundImage_Path")) // WindowDebug 背景画像パス (string)
                 {
                     Config.Entry["WindowDebug_BackgroundImage_Path"].Value = "";
                 }
-                if (Config.Entry["Theme_FollowSystem"].Value == null) // UIテーマをシステム設定に従う (bool)
+                if (NeedsDefault("Theme_FollowSystem")) // UIテーマをシステム設定に従う (bool)
                 {
                     Config.Entry["Theme_FollowSystem"].Value = "true";
                 }
-                if (Config.Entry["Theme_Mode"].Value == null) // UIテーマ (string)
+                if (NeedsDefault("Theme_Mode")) // UIテーマ (string)
                 {
                     Config.Entry["Theme_Mode"].Value = "Light";
                 }
 
                 // IO 項目
-                if (Config.Entry["Save_IsManual"].Value == null) // ファイル保存方法 (bool)
+                if (NeedsDefault("Save_IsManual")) // ファイル保存方法 (bool)
                 {
                     Config.Entry["Save_IsManual"].Value = "false";
                 }
-                if (Config.Entry["Save_Isfolder"].Value == null) // ファイル保存フォルダ (string)
+                if (NeedsDefault("Save_Isfolder")) // ファイル保存フォルダ (string)
                 {
                     Config.Entry["Save_Isfolder"].Value = "";
                 }
-                if (Config.Entry["Save_IsSubfolder"].Value == null) // サブフォルダ作成 (bool)
+                if (NeedsDefault("Save_IsSubfolder")) // サブフォルダ作成 (bool)
                 {
                     Config.Entry["Save_IsSubfolder"].Value = "false";
                 }
-                if (Config.Entry["Save_Subfolder_Suffix"].Value == null) // サブフォルダ接尾辞 (string)
+                if (NeedsDefault("Save_Subfolder_Suffix")) // サブフォルダ接尾辞 (string)
                 {
                     Config.Entry["Save_Subfolder_Suffix"].Value = "";
                 }
-                if (Config.Entry["Save_NestFolderSource"].Value == null) // ネスト方式のフォルダを読み込み、保存時にソースと同じネスト方式で保存 (bool)
+                if (NeedsDefault("Save_NestFolderSource")) // ネスト方式のフォルダを読み込み、保存時にソースと同じネスト方式で保存 (bool)
                 {
                     Config.Entry["Save_NestFolderSource"].Value = "false";
                 }
-                if (Config.Entry["Save_DeleteHzSuffix"].Value == null) // ファイル保存時、ファイル名の最後に追加されるHz表記を無効にする (bool)
+                if (NeedsDefault("Save_DeleteHzSuffix")) // ファイル保存時、ファイル名の最後に追加されるHz表記を無効にする (bool)
                 {
                     Config.Entry["Save_DeleteHzSuffix"].Value = "false";
                 }
-                if (Config.Entry["ShowFolder"].Value == null) // 変換後にフォルダを表示 (bool)
+                if (NeedsDefault("ShowFolder")) // 変換後にフォルダを表示 (bool)
                 {
                     Config.Entry["ShowFolder"].Value = "true";
                 }
 
                 // LPC 項目
-                if (Config.Entry["LPCPlaybackMethod"].Value == null) // LPC 再生方法 (uint)
+                if (NeedsDefault("LPCPlaybackMethod")) // LPC 再生方法 (uint)
                 {
                     Config.Entry["LPCPlaybackMethod"].Value = "0";
                 }
-                if (Config.Entry["LPCUseASIODriver"].Value == null) // LPC 使用するASIOドライバ (string)
+                if (NeedsDefault("LPCUseASIODriver")) // LPC 使用するASIOドライバ (string)
                 {
                     Config.Entry["LPCUseASIODriver"].Value = "";
                 }
-                if (Config.Entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value == null) // LPC マルチオーディオ再生時、常にWASAPIまたはASIO使用 (bool)
+                if (NeedsDefault("LPCMultipleStreamAlwaysWASAPIorASIO")) // LPC マルチオーディオ再生時、常にWASAPIまたはASIO使用 (bool)
                 {
                     Config.Entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value = "true";
                 }
-                if (Config.Entry["LPCMultipleStreamPlaybackMethod"].Value == null) // LPC マルチオーディオファイル再生方法 (uint)
+                if (NeedsDefault("LPCMultipleStreamPlaybackMethod")) // LPC マルチオーディオファイル再生方法 (uint)
                 {
                     Config.Entry["LPCMultipleStreamPlaybackMethod"].Value = "0";
                 }
-                if (Config.Entry["SmoothSamples"].Value == null) // サンプル値の更新を滑らかにする (bool)
+                if (NeedsDefault("SmoothSamples")) // サンプル値の更新を滑らかにする (bool)
                 {
                     Config.Entry["SmoothSamples"].Value = "true";
                 }
-                if (Config.Entry["PlaybackATRAC"].Value == null) // ATRAC読み込み時の再生インターフェースの有効 (bool)
+                if (NeedsDefault("PlaybackATRAC")) // ATRAC読み込み時の再生インターフェースの有効 (bool)
                 {
                     Config.Entry["PlaybackATRAC"].Value = "true";
                 }
-                if (Config.Entry["PlaybackMiniDisc"].Value == null) // MiniDisc SP / AEA読み込み時の再生インターフェースの有効 (bool)
-                {
-                    Config.Entry["PlaybackMiniDisc"].Value = "true";
-                }
-                if (Config.Entry["PlaybackNus3Bank"].Value == null) // NUS3BANK読み込み時の再生インターフェースの有効 (bool)
+                if (NeedsDefault("PlaybackNus3Bank")) // NUS3BANK読み込み時の再生インターフェースの有効 (bool)
                 {
                     Config.Entry["PlaybackNus3Bank"].Value = "true";
                 }
 
                 // Advanced 項目
-                if (Config.Entry["FasterATRAC"].Value == null) // ATRAC即時変換 (bool)
+                if (NeedsDefault("FasterATRAC")) // ATRAC即時変換 (bool)
                 {
                     Config.Entry["FasterATRAC"].Value = "false";
                 }
-                if (Config.Entry["FixedConvert"].Value == null) // 形式固定 (bool)
+                if (NeedsDefault("FixedConvert")) // 形式固定 (bool)
                 {
                     Config.Entry["FixedConvert"].Value = "false";
                 }
-                if (Config.Entry["ConvertType"].Value == null) // 形式固定有効化時の形式 (int)
+                if (NeedsDefault("ConvertType")) // 形式固定有効化時の形式 (int)
                 {
                     Config.Entry["ConvertType"].Value = "";
                 }
-                if (Config.Entry["ForceConvertWaveOnly"].Value == null) // waveファイルのみの読み込みでも変換を強制する (bool)
+                if (NeedsDefault("ForceConvertWaveOnly")) // waveファイルのみの読み込みでも変換を強制する (bool)
                 {
                     Config.Entry["ForceConvertWaveOnly"].Value = "false";
                 }
 
-                if (Config.Entry["DirectSoundBuffers"].Value == null) // DirectSound使用時のバッファ (uint)
+                if (NeedsDefault("DirectSoundBuffers")) // DirectSound使用時のバッファ (uint)
                 {
                     Config.Entry["DirectSoundBuffers"].Value = "1";
                 }
-                if (Config.Entry["DirectSoundBuffersValue"].Value == null) // DirectSound使用時のバッファ値 (uint)
+                if (NeedsDefault("DirectSoundBuffersValue")) // DirectSound使用時のバッファ値 (uint)
                 {
                     Config.Entry["DirectSoundBuffersValue"].Value = "16";
                 }
-                if (Config.Entry["DirectSoundLatency"].Value == null) // DirectSound使用時のレイテンシ (uint)
+                if (NeedsDefault("DirectSoundLatency")) // DirectSound使用時のレイテンシ (uint)
                 {
                     Config.Entry["DirectSoundLatency"].Value = "2";
                 }
-                if (Config.Entry["DirectSoundLatencyValue"].Value == null) // DirectSound使用時のレイテンシ値 (uint)
+                if (NeedsDefault("DirectSoundLatencyValue")) // DirectSound使用時のレイテンシ値 (uint)
                 {
                     Config.Entry["DirectSoundLatencyValue"].Value = "200";
                 }
-                if (Config.Entry["WASAPILatencyShared"].Value == null) // WASAPI(共有)使用時のレイテンシ (uint)
+                if (NeedsDefault("WASAPILatencyShared")) // WASAPI(共有)使用時のレイテンシ (uint)
                 {
                     Config.Entry["WASAPILatencyShared"].Value = "0";
                 }
-                if (Config.Entry["WASAPILatencySharedValue"].Value == null) // WASAPI(共有)使用時のレイテンシ値 (uint)
+                if (NeedsDefault("WASAPILatencySharedValue")) // WASAPI(共有)使用時のレイテンシ値 (uint)
                 {
                     Config.Entry["WASAPILatencySharedValue"].Value = "0";
                 }
-                if (Config.Entry["WASAPILatencyExclusived"].Value == null) // WASAPI(排他)使用時のレイテンシ (uint)
+                if (NeedsDefault("WASAPILatencyExclusived")) // WASAPI(排他)使用時のレイテンシ (uint)
                 {
                     Config.Entry["WASAPILatencyExclusived"].Value = "0";
                 }
-                if (Config.Entry["WASAPILatencyExclusivedValue"].Value == null) // WASAPI(排他)使用時のレイテンシ値 (uint)
+                if (NeedsDefault("WASAPILatencyExclusivedValue")) // WASAPI(排他)使用時のレイテンシ値 (uint)
                 {
                     Config.Entry["WASAPILatencyExclusivedValue"].Value = "0";
                 }
-                if (Config.Entry["UseParallelMethod"].Value == null) // 再生にParallel.ForEachを使用する (bool)
-                {
-                    Config.Entry["UseParallelMethod"].Value = "false";
-                }
-                if (Config.Entry["PlaybackThreadCount"].Value == null) // 再生時に使用するスレッド数 (uint)
-                {
-                    Config.Entry["PlaybackThreadCount"].Value = "3";
-                }
 
-                if (Config.Entry["Debugmode"].Value == null) // デバッグモード (bool)
+                if (NeedsDefault("Debugmode")) // デバッグモード (bool)
                 {
                     Config.Entry["Debugmode"].Value = "false";
                 }
 
+                // New settings are added only when absent; retired keys are left intact.
+                foreach (var entry in new (string Key, string Value)[] {
+                    ("SkipPortablePlaylistConfirmation", "true"),
+                    (PlaylistPlayback.DeviceKey, ""), (PlaylistPlayback.DeviceNameKey, ""), (PlaylistPlayback.RepeatKey, "false"),
+                    (PlaylistSessionSettings.StartVolumeKey, "100"), (PlaylistSessionSettings.RememberVolumeKey, "false"),
+                    (PlaylistSessionSettings.LastVolumeKey, ""), (PlaylistSessionSettings.RememberPlacementKey, "false"), (PlaylistSessionSettings.PlacementKey, ""),
+                    (PlaylistPolicies.CacheKey, "0"), (PlaylistPolicies.ErrorKey, "Stop"), (PlaylistPolicies.DuplicateKey, "true"),
+                    (PlaylistAppearance.EnabledKey, "false"), (PlaylistAppearance.PathKey, ""),
+                    (AtracdencOptions.EnabledKey, "false"), (AtracdencOptions.ManualKey, "false"),
+                    (AtracdencOptions.Key(AtracdencMode.Atrac1), ""),
+                    (AtracdencOptions.Key(AtracdencMode.Atrac3Plus), ""),
+                    (AtracdencOptions.Key(AtracdencMode.Decode), "") })
+                    if (!Config.Entry.Exists(entry.Key))
+                    {
+                        Config.Entry[entry.Key].Value = entry.Value;
+                        changed = true;
+                    }
+
                 // その他
-                if (Config.Entry["MiniDisc_Mode"].Value == null) // MiniDisc SP/LP2/LP4 (int)
+                if (NeedsDefault("MiniDisc_Mode")) // MiniDisc SP/LP2/LP4 (int)
                 {
                     Config.Entry["MiniDisc_Mode"].Value = ((int)MiniDiscMode.LP2).ToString(CultureInfo.InvariantCulture);
                 }
-                if (Config.Entry["ToolStrip"].Value == null) // メイン画面ToolStrip (int)
+                if (NeedsDefault("ToolStrip")) // メイン画面ToolStrip (int)
                 {
                     Config.Entry["ToolStrip"].Value = "0";
                 }
 
-                Config.Save(xmlpath);
                 FormMain.DebugInfo("[Config] Default value application completed.");
+                return changed;
             }
 
             /// <summary>
@@ -2812,10 +2447,7 @@ namespace ATRACTool_Reloaded
             {
                 try
                 {
-                    if (!Config.Entry.Exists(key))
-                        return defaultValue;
-
-                    var raw = Config.Entry[key].Value;
+                    var raw = Config.Entry.Find(key)?.Value;
                     if (string.IsNullOrWhiteSpace(raw))
                         return defaultValue;
 
@@ -2834,10 +2466,7 @@ namespace ATRACTool_Reloaded
             {
                 try
                 {
-                    if (!Config.Entry.Exists(keys))
-                        return defaultValue;
-
-                    var raw = Config.Entry[keys].Value;
+                    var raw = Config.Entry.Find(keys)?.Value;
                     if (string.IsNullOrWhiteSpace(raw))
                         return defaultValue;
 
@@ -2856,10 +2485,7 @@ namespace ATRACTool_Reloaded
             {
                 try
                 {
-                    if (!Config.Entry.Exists(key))
-                        return defaultValue;
-
-                    var raw = Config.Entry[key].Value;
+                    var raw = Config.Entry.Find(key)?.Value;
                     if (string.IsNullOrWhiteSpace(raw))
                         return defaultValue;
 
@@ -2875,10 +2501,7 @@ namespace ATRACTool_Reloaded
             {
                 try
                 {
-                    if (!Config.Entry.Exists(keys))
-                        return defaultValue;
-
-                    var raw = Config.Entry[keys].Value;
+                    var raw = Config.Entry.Find(keys)?.Value;
                     if (string.IsNullOrWhiteSpace(raw))
                         return defaultValue;
 
@@ -2897,10 +2520,7 @@ namespace ATRACTool_Reloaded
             {
                 try
                 {
-                    if (!Config.Entry.Exists(key))
-                        return defaultValue;
-
-                    var raw = Config.Entry[key].Value;
+                    var raw = Config.Entry.Find(key)?.Value;
                     return string.IsNullOrWhiteSpace(raw) ? defaultValue : raw;
                 }
                 catch
@@ -2913,10 +2533,7 @@ namespace ATRACTool_Reloaded
             {
                 try
                 {
-                    if (!Config.Entry.Exists(keys))
-                        return defaultValue;
-
-                    var raw = Config.Entry[keys].Value;
+                    var raw = Config.Entry.Find(keys)?.Value;
                     return string.IsNullOrWhiteSpace(raw) ? defaultValue : raw;
                 }
                 catch
@@ -3656,6 +3273,10 @@ namespace ATRACTool_Reloaded
 
         public class Config
         {
+            private static readonly XmlSerializer Serializer = new(typeof(ConfigEntry));
+            private sealed record LoadedConfig(string Path, byte[] Xml, ConfigEntry Snapshot);
+            private static volatile LoadedConfig? lastLoad;
+            private const int MaxCachedBytes = 256 * 1024;
             /// <summary>
             /// ルートエントリ
             /// </summary>
@@ -3673,16 +3294,56 @@ namespace ATRACTool_Reloaded
                     return;
                 }
                 FormMain.DebugInfo($"[Config] Load started. path={filename}");
-                var xmlSerializer = new XmlSerializer(typeof(ConfigEntry));
-                using var streamReader = new StreamReader(filename, Encoding.UTF8);
-                using var xmlReader = XmlReader.Create(streamReader, new XmlReaderSettings() { CheckCharacters = false });
-                Entry = (ConfigEntry)xmlSerializer.Deserialize(xmlReader)!; // （3）
+                string path = Path.GetFullPath(filename);
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (file.Length <= MaxCachedBytes)
+                {
+                    var loaded = lastLoad;
+                    if (loaded != null && string.Equals(loaded.Path, path, StringComparison.OrdinalIgnoreCase) &&
+                        HasSameContents(file, loaded.Xml))
+                    {
+                        // Explicit reload still rolls back unsaved edits.
+                        if (!loaded.Snapshot.HasSameSettings(Entry)) Entry = loaded.Snapshot.Clone();
+                        return;
+                    }
+                    file.Position = 0;
+                    byte[] xml = new byte[(int)file.Length];
+                    file.ReadExactly(xml);
+                    using var memory = new MemoryStream(xml, writable: false);
+                    var root = Deserialize(memory);
+                    lastLoad = new(path, xml, root.Clone());
+                    Entry = root;
+                }
+                else
+                {
+                    Entry = Deserialize(file);
+                    lastLoad = null;
+                }
                 FormMain.DebugInfo($"[Config] Load completed. path={filename}");
+            }
+
+            private static ConfigEntry Deserialize(Stream stream)
+            {
+                using var streamReader = new StreamReader(stream, Encoding.UTF8);
+                using var xmlReader = XmlReader.Create(streamReader, new XmlReaderSettings() { CheckCharacters = false });
+                return (ConfigEntry)Serializer.Deserialize(xmlReader)!;
             }
             public static void Save(string filename)
             {
                 FormMain.DebugInfo($"[Config] Save started. path={filename}");
-                var serializer = new XmlSerializer(typeof(ConfigEntry));
+                var loaded = lastLoad;
+                if (loaded != null && string.Equals(loaded.Path, Path.GetFullPath(filename), StringComparison.OrdinalIgnoreCase) &&
+                    loaded.Snapshot.HasSameSettings(Entry) && HasSameContents(filename, loaded.Xml))
+                    return;
+                using var xml = new MemoryStream();
+                using (var writer = new StreamWriter(xml, Encoding.UTF8, 4096, leaveOpen: true))
+                    Serializer.Serialize(writer, Entry);
+                var bytes = xml.GetBuffer().AsSpan(0, checked((int)xml.Length));
+                if (HasSameContents(filename, bytes))
+                {
+                    FormMain.DebugInfo($"[Config] Save skipped: unchanged. path={filename}");
+                    return;
+                }
                 string tempFilename = filename + ".tmp-" + Guid.NewGuid().ToString("N");
                 try
                 {
@@ -3694,9 +3355,7 @@ namespace ATRACTool_Reloaded
                         4096,
                         FileOptions.WriteThrough))
                     {
-                        using var streamWriter = new StreamWriter(fileStream, Encoding.UTF8, 4096, leaveOpen: true);
-                        serializer.Serialize(streamWriter, Entry);
-                        streamWriter.Flush();
+                        fileStream.Write(bytes);
                         fileStream.Flush(flushToDisk: true);
                     }
 
@@ -3715,6 +3374,30 @@ namespace ATRACTool_Reloaded
                         FormMain.DebugWarn($"[Config] Failed to remove temporary config file. path={tempFilename}, error={ex.Message}");
                     }
                 }
+            }
+
+            private static bool HasSameContents(string filename, ReadOnlySpan<byte> bytes)
+            {
+                try
+                {
+                    using var file = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    return HasSameContents(file, bytes);
+                }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+
+            private static bool HasSameContents(FileStream file, ReadOnlySpan<byte> bytes)
+            {
+                if (file.Length != bytes.Length) return false;
+                Span<byte> buffer = stackalloc byte[4096];
+                while (!bytes.IsEmpty)
+                {
+                    int count = file.Read(buffer[..Math.Min(buffer.Length, bytes.Length)]);
+                    if (count == 0 || !buffer[..count].SequenceEqual(bytes[..count])) return false;
+                    bytes = bytes[count..];
+                }
+                return true;
             }
         }
 
@@ -3742,7 +3425,7 @@ namespace ATRACTool_Reloaded
             /// <returns></returns>
             public ConfigEntry Get(string key)
             {
-                var entry = Children?.FirstOrDefault(rec => rec.Key == key);
+                var entry = Find(key);
                 if (entry == null)
                 {
                     if (Children == null)
@@ -3759,7 +3442,7 @@ namespace ATRACTool_Reloaded
             /// <param name="o">設定値</param>
             public void Add(string key, string? o)
             {
-                ConfigEntry? entry = Children?.FirstOrDefault(rec => rec.Key == key);
+                ConfigEntry? entry = Find(key);
                 if (entry != null)
                     entry.Value = o!;
                 else
@@ -3811,7 +3494,42 @@ namespace ATRACTool_Reloaded
             /// </summary>
             /// <param name="key">キー</param>
             /// <returns>キーが存在すればTrue</returns>
-            public bool Exists(string key) => Children?.Any(c => c.Key == key) ?? false;
+            public bool Exists(string key) => Find(key) != null;
+
+            internal ConfigEntry? Find(string key)
+            {
+                if (Children != null)
+                    foreach (var child in Children)
+                        if (child.Key == key) return child;
+                return null;
+            }
+
+            internal bool HasSameSettings(ConfigEntry other)
+            {
+                int count = Children?.Count ?? 0;
+                if (Key != other.Key || Value != other.Value || count != (other.Children?.Count ?? 0)) return false;
+                for (int i = 0; i < count; i++)
+                    if (!Children![i].HasSameSettings(other.Children![i])) return false;
+                return true;
+            }
+
+            internal ConfigEntry Clone() => new()
+            {
+                Key = Key,
+                Value = Value,
+                Children = Children?.ConvertAll(child => child.Clone())
+            };
+
+            internal ConfigEntry? Find(string[] keys)
+            {
+                ConfigEntry? entry = this;
+                foreach (string key in keys)
+                {
+                    entry = entry.Find(key);
+                    if (entry == null) break;
+                }
+                return entry;
+            }
             /// <summary>
             /// 指定したキーが子アイテムに存在するか調べます。階層をまたいだ指定をします。
             /// </summary>
@@ -3819,14 +3537,7 @@ namespace ATRACTool_Reloaded
             /// <returns>キーが存在すればTrue</returns>
             public bool Exists(params string[] keys)
             {
-                ConfigEntry entry = this;
-                for (int i = 0; i < keys.Length; i++)
-                {
-                    if (entry.Exists(keys[i]) == false)
-                        return false;
-                    entry = entry[keys[i]];
-                }
-                return true;
+                return Find(keys) != null;
             }
         }
 

@@ -499,14 +499,12 @@ namespace ATRACTool_Reloaded.src.Controls
                 ? ControlPaint.Dark(ThemeColors.DisabledText, 0.2F)
                 : ControlPaint.Dark(ThemeColors.TextMuted, 0.2F);
 
+            using Pen activePen = new(Enabled ? Color.FromArgb(175, activeTrackColor) : disabledTickColor);
+            using Pen inactivePen = new(Enabled ? baseTrackColor : disabledTickColor);
             void DrawTick(int tickValue)
             {
                 float ratio = (float)((long)tickValue - Minimum) / range;
-                bool isActiveTick = tickValue <= Value;
-                Color tickPenColor = Enabled
-                    ? (isActiveTick ? Color.FromArgb(175, activeTrackColor) : baseTrackColor)
-                    : disabledTickColor;
-                using Pen pen = new(tickPenColor, 1F);
+                Pen pen = tickValue <= Value ? activePen : inactivePen;
 
                 if (Orientation == Orientation.Horizontal)
                 {

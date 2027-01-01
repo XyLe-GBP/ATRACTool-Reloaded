@@ -82,9 +82,7 @@ namespace ATRACTool_Reloaded
                 Common.Config.Entry["Walkman_EveryFmt_DecodeFmt"].Value = idx.ToString();
             }
 
-            // 設定を永続化（この Save/Load の有無で「次回起動」や「変換開始時のロード」に差が出ます）
             Common.Config.Save(Common.xmlpath);
-            Common.Config.Load(Common.xmlpath);
             FormMain.DebugInfo($"[FormSelectWalkmanFormats] Selection saved. encodeMode={_flag}, format={Common.Generic.WalkmanMultiConvFmt}, ext={Common.Generic.WalkmanMultiConvExt}");
 
             DialogResult = DialogResult.OK;

@@ -1,7 +1,4 @@
 ﻿using ATRACTool_Reloaded.Localizable;
-using MediaToolkit;
-using MediaToolkit.Model;
-using MediaToolkit.Options;
 using NAudio.Wave;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -9,7 +6,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -19,7 +15,7 @@ using MessageBox = System.Windows.Forms.MessageBox;
 
 namespace ATRACTool_Reloaded
 {
-    public partial class FormProgress : Form
+    public partial class FormProgress
     {
         private static FormProgress _formProgressInstance = null!;
         public static FormProgress FormProgressInstance
@@ -60,6 +56,7 @@ namespace ATRACTool_Reloaded
         };
 
         private const int ProgressDirectoryPollIntervalMs = 250;
+        private const int MaxExternalToolLogChars = 256 * 1024;
 
         private sealed class IvagInfo
         {
@@ -92,176 +89,6 @@ namespace ATRACTool_Reloaded
             public required string OriginPath { get; init; }
             public required string StreamName { get; init; }
             public required int SourceIndex { get; init; }
-        }
-
-        public FormProgress()
-        {
-            InitializeComponent();
-            ModernUI.ModernTheme.Apply(this);
-
-            FormMain.DebugInfo("[FormProgress] Initialized.");
-        }
-
-        public string ExecuteDebugFunction(string functionName)
-        {
-            if (!FormMain.AreDebugFunctionsEnabled)
-            {
-                return "Debug functions are disabled.";
-            }
-
-            string normalized = (functionName ?? "status").Trim().ToLowerInvariant();
-            return normalized switch
-            {
-                "" or "status" => $"FormProgress: process={Generic.ProcessFlag}, result={Generic.Result}, progress={progressBar_MainProgress.Value}/{progressBar_MainProgress.Maximum}, timer={timer_interval.Enabled}",
-                "cancel" => ExecuteDebugCancel(),
-                _ => $"Unknown FormProgress debug function: {functionName}"
-            };
-        }
-
-        private static string ExecuteDebugCancel()
-        {
-            if (Generic.cts is null)
-            {
-                return "No cancellation token source is available.";
-            }
-
-            if (!Generic.cts.IsCancellationRequested)
-            {
-                Generic.cts.Cancel();
-            }
-
-            return "FormProgress cancellation requested.";
-        }
-
-        private void FormProgress_Load(object sender, EventArgs e)
-        {
-            _formProgressInstance = this;
-
-            timer_interval.Interval = 1000;
-            progressBar_MainProgress.Value = 0;
-            progressBar_MainProgress.Minimum = 0;
-            progressBar_MainProgress.Maximum = Generic.ProgressMax;
-            FormMain.DebugInfo($"[FormProgress] Load. process={Generic.ProcessFlag}, progressMax={Generic.ProgressMax}");
-            RunTask();
-        }
-
-        private async void RunTask()
-        {
-            // すべての処理で共通の CTS / Progress を使う
-            Generic.Result = false;
-            Generic.cts = new CancellationTokenSource();
-            var cToken = Generic.cts.Token;
-            var progress = new Progress<int>(UpdateProgress);
-            try
-            {
-                FormMain.DebugInfo($"[FormProgress] RunTask started. process={Generic.ProcessFlag}");
-                switch (Generic.ProcessFlag)
-                {
-                    case Constants.ProcessType.Decode: // Decode
-                        {
-                            FormMain.DebugInfo("Decode started.");
-
-                            Generic.Result = await Task.Run(() => Decode_DoWork(progress, cToken), cToken);
-                            break;
-                        }
-                    case Constants.ProcessType.Encode: // Encode
-                        {
-                            FormMain.DebugInfo("Encode started.");
-
-                            if (Generic.lpcreate != false)
-                            {
-                                label_Status.Text = "Editing with Loop Point Creator...";
-                            }
-                            else
-                            {
-                                label_Status.Text = "Encoding...";
-                            }
-
-                            Generic.Result = await Task.Run(() => Encode_DoWork(progress, cToken), cToken);
-                            break;
-                        }
-                    case Constants.ProcessType.AudioToWave: // Audio To Wave
-                        {
-                            FormMain.DebugInfo("ATW started.");
-
-                            Generic.Result = await Task.Run(() => AudioConverter_ATW_DoWork(progress, cToken), cToken);
-                            break;
-                        }
-                    case Constants.ProcessType.WaveToAudio: // Wave To Audio
-                        {
-                            FormMain.DebugInfo("WTA started.");
-
-                            Generic.Result = await Task.Run(() => AudioConverter_WTA_DoWork(progress, cToken), cToken);
-                            break;
-                        }
-                    case Constants.ProcessType.Update: // Update Program
-                        {
-                            FormMain.DebugInfo("Update started.");
-
-                            Text = Localization.ProcessingCaption;
-                            label1.Text = Localization.DownloadStatusCaption;
-                            label_Status.Text = Localization.InitializationCaption;
-
-                            Generic.Result = await Task.Run(() => Download_DoWork(progress, cToken), cToken);
-                            break;
-                        }
-                    default:
-                        FormMain.DebugWarn($"[FormProgress] Unknown process flag. process={Generic.ProcessFlag}");
-                        Close();
-                        return;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                FormMain.DebugWarn("Operation Cancelled.");
-                // ダウンロードなどでキャンセルされた場合：
-                // ここでは単に Result=false として扱う
-                Generic.Result = false;
-            }
-            catch (Exception ex)
-            {
-                FormMain.DebugError($"[FormProgress] RunTask failed. process={Generic.ProcessFlag}, error={ex}");
-                // 予期せぬ例外はメッセージボックスで通知してから Result=false
-                MessageBox.Show(
-                    this,
-                    ex.Message,
-                    Localization.MSGBoxErrorCaption,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-
-                Generic.Result = false;
-            }
-            finally
-            {
-                FormMain.DebugInfo($"[FormProgress] RunTask completed. process={Generic.ProcessFlag}, result={Generic.Result}");
-                // どのパスでも最後にタイマー起動（一定時間後に自動で閉じる）
-                timer_interval.Enabled = true;
-                // UIスレッドで確実に閉じる（ShowDialog を戻す）
-                /*try
-                {
-                    if (IsHandleCreated)
-                    {
-                        BeginInvoke(new Action(() =>
-                        {
-                            // 呼び出し側が Result を見て判断しているなら DialogResult は任意だが、
-                            // OK/Cancel を付けるとデバッグが楽になります。
-                            DialogResult = Generic.Result ? DialogResult.OK : DialogResult.Cancel;
-                            Close();
-                        }));
-                    }
-                    else
-                    {
-                        // 念のため
-                        DialogResult = Generic.Result ? DialogResult.OK : DialogResult.Cancel;
-                        Close();
-                    }
-                }
-                catch
-                {
-                    // 最終的に Close だけは試す
-                    try { Close(); } catch { }
-                }*/
-            }
         }
 
         private static bool Decode_DoWork(IProgress<int> p, CancellationToken cToken)
@@ -339,9 +166,7 @@ namespace ATRACTool_Reloaded
             }
             else if (ext == ".AT3")
             {
-                Constants.ATRAC3ConsoleType decodeConsole = ResolveAtrac3DecoderConsole(Generic.OpenFilePaths[0], atrac3Console);
-                string tool = Atrac3Tools[decodeConsole];
-                if (!RunAtracTool(tool, Generic.DecodeParamAT3, Generic.OpenFilePaths[0], outPath, p, cToken)) return false;
+                if (!DecodeAtrac3File(fi.FullName, outPath, atrac3Console, p, cToken)) return false;
             }
             else if (ext == ".AT9")
             {
@@ -359,22 +184,11 @@ namespace ATRACTool_Reloaded
             }
             else if (ext == ".OMG")
             {
-                // 参考：OMG は OpenMG/DRM の可能性が高く、FFmpeg で読めないことが多いです。
-                // 非DRMなら読めるケースもあるので、一旦試すならOMAと同じでOK。
-                string ffpath = Path.Combine(Directory.GetCurrentDirectory(), "res", "ffmpeg.exe");
-                if (!File.Exists(ffpath))
-                {
-                    FormMain.DebugError("ffmpeg.exe not found: " + ffpath);
-                    return false;
-                }
-
                 string outWav = outPath;
                 if (!string.Equals(Path.GetExtension(outWav), ".wav", StringComparison.OrdinalIgnoreCase))
                     outWav = Path.ChangeExtension(outWav, ".wav");
 
-                using var engine = new Engine(ffpath);
-
-                if (!RunMediaToolkitDecodeToWav(engine, Generic.OpenFilePaths[0], outWav, p, cToken))
+                if (!RunManagedDecodeToWav(Generic.OpenFilePaths[0], outWav, null, p, cToken))
                     return false;
             }
             else
@@ -490,20 +304,6 @@ namespace ATRACTool_Reloaded
             var atrac9Console = (Constants.ATRAC9ConsoleType)Utils.GetInt("ATRAC9_Console", (int)Constants.ATRAC9ConsoleType.PSV);
             FormMain.DebugInfo($"[Decode] Multiple files started. files={Generic.OpenFilePaths.Length}, atrac3Console={atrac3Console}, atrac9Console={atrac9Console}");
 
-            if (ShouldUseParallelPlaybackDecode())
-                return DecodeMultiplePlaybackFilesInParallel(p, cToken, atrac3Console, atrac9Console);
-
-            string ffpath = Path.Combine(Directory.GetCurrentDirectory(), "res", "ffmpeg.exe");
-            using Engine? ffEngine = File.Exists(ffpath) ? new Engine(ffpath) : null;
-            if (ffEngine != null)
-            {
-                FormMain.DebugInfo($"[Decode] FFmpeg engine prepared. path={ffpath}");
-            }
-            else
-            {
-                FormMain.DebugWarn($"[Decode] FFmpeg not found. path={ffpath}");
-            }
-
             for (int i = 0; i < Generic.OpenFilePaths.Length; i++)
             {
                 string file = Generic.OpenFilePaths[i];
@@ -529,8 +329,7 @@ namespace ATRACTool_Reloaded
 
                     case ".AT3":
                         {
-                            Constants.ATRAC3ConsoleType decodeConsole = ResolveAtrac3DecoderConsole(file, atrac3Console);
-                            if (!RunAtracTool(Atrac3Tools[decodeConsole], Generic.DecodeParamAT3, file, outPath, p, cToken)) return false;
+                            if (!DecodeAtrac3File(file, outPath, atrac3Console, p, cToken)) return false;
                         }
                         break;
 
@@ -556,14 +355,7 @@ namespace ATRACTool_Reloaded
                         }
                     case ".OMG":
                         {
-                            if (ffEngine == null)
-                            {
-                                FormMain.DebugError("ffmpeg.exe not found (OMG decode requires it): " + ffpath);
-                                return false;
-                            }
-
-                            // DRM だと失敗する可能性が高いです（失敗時は false で止める）
-                            if (!RunMediaToolkitDecodeToWav(ffEngine, file, outPath, p, cToken))
+                            if (!RunManagedDecodeToWav(file, outPath, null, p, cToken))
                                 return false;
 
                             break;
@@ -586,131 +378,6 @@ namespace ATRACTool_Reloaded
             return true;
         }
 
-        private static bool ShouldUseParallelPlaybackDecode()
-        {
-            if (!Generic.IsPlaybackConversion ||
-                !Utils.GetBool("UseParallelMethod", false) ||
-                Generic.OpenFilePaths.Length < 2)
-            {
-                return false;
-            }
-
-            return Generic.OpenFilePaths.All(path =>
-            {
-                string extension = Path.GetExtension(path);
-                return extension.Equals(".aea", StringComparison.OrdinalIgnoreCase) ||
-                    extension.Equals(".at3", StringComparison.OrdinalIgnoreCase) ||
-                    extension.Equals(".at9", StringComparison.OrdinalIgnoreCase) ||
-                    extension.Equals(".oma", StringComparison.OrdinalIgnoreCase);
-            });
-        }
-
-        private static bool DecodeMultiplePlaybackFilesInParallel(
-            IProgress<int> progress,
-            CancellationToken cToken,
-            Constants.ATRAC3ConsoleType atrac3Console,
-            Constants.ATRAC9ConsoleType atrac9Console)
-        {
-            int threadCount = Math.Clamp(Utils.GetInt("PlaybackThreadCount", 3) + 1, 1, 8);
-            int failed = 0;
-            var options = new ParallelOptions
-            {
-                CancellationToken = cToken,
-                MaxDegreeOfParallelism = threadCount
-            };
-
-            FormMain.DebugInfo($"[Decode] Parallel playback preview decode started. files={Generic.OpenFilePaths.Length}, threads={threadCount}");
-            try
-            {
-                Parallel.ForEach(
-                    Enumerable.Range(0, Generic.OpenFilePaths.Length),
-                    options,
-                    (index, state) =>
-                    {
-                        if (Volatile.Read(ref failed) != 0)
-                        {
-                            state.Stop();
-                            return;
-                        }
-
-                        try
-                        {
-                            if (!DecodePlaybackFileAtIndex(index, progress, cToken, atrac3Console, atrac9Console))
-                            {
-                                Interlocked.Exchange(ref failed, 1);
-                                state.Stop();
-                            }
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            throw;
-                        }
-                        catch (Exception ex)
-                        {
-                            FormMain.DebugError($"[Decode] Parallel playback preview decode failed. index={index + 1}, error={ex}");
-                            Interlocked.Exchange(ref failed, 1);
-                            state.Stop();
-                        }
-                    });
-            }
-            catch (OperationCanceledException)
-            {
-                FormMain.DebugWarn("[Decode] Parallel playback preview decode cancelled.");
-                return false;
-            }
-
-            bool result = Volatile.Read(ref failed) == 0;
-            FormMain.DebugInfo($"[Decode] Parallel playback preview decode completed. files={Generic.OpenFilePaths.Length}, result={result}");
-            return result;
-        }
-
-        private static bool DecodePlaybackFileAtIndex(
-            int index,
-            IProgress<int> progress,
-            CancellationToken cToken,
-            Constants.ATRAC3ConsoleType atrac3Console,
-            Constants.ATRAC9ConsoleType atrac9Console)
-        {
-            cToken.ThrowIfCancellationRequested();
-            string file = Generic.OpenFilePaths[index];
-            string originKey = Generic.InputJobs != null && Generic.InputJobs.Count == Generic.OpenFilePaths.Length
-                ? Generic.InputJobs[index].OriginPath
-                : file;
-            string outputPath = Utils.MakeTempUniquePath(TempDirectory, originKey, index, ".wav");
-            string extension = Path.GetExtension(file).ToUpperInvariant();
-            FormMain.DebugInfo($"[Decode] Parallel file started. index={index + 1}/{Generic.OpenFilePaths.Length}, ext={extension}, input={file}");
-
-            bool result = extension switch
-            {
-                ".AEA" => DecodeMiniDiscAtrac1ToWave(file, outputPath, progress, cToken),
-                ".AT3" => RunAtracTool(
-                    Atrac3Tools[ResolveAtrac3DecoderConsole(file, atrac3Console)],
-                    Generic.DecodeParamAT3,
-                    file,
-                    outputPath,
-                    progress,
-                    cToken),
-                ".AT9" => RunAtracTool(
-                    Atrac9Tools[atrac9Console],
-                    Generic.DecodeParamAT9,
-                    file,
-                    outputPath,
-                    progress,
-                    cToken),
-                ".OMA" => DecodeWalkmanOmaToWave(file, outputPath, progress, cToken),
-                _ => false
-            };
-
-            if (result && (!File.Exists(outputPath) || new FileInfo(outputPath).Length == 0))
-            {
-                FormMain.DebugError($"[Decode] Parallel playback output validation failed. index={index + 1}, output={outputPath}");
-                result = false;
-            }
-
-            FormMain.DebugInfo($"[Decode] Parallel file completed. index={index + 1}/{Generic.OpenFilePaths.Length}, result={result}, input={file}");
-            return result;
-        }
-
         private static FileInfo ResolveSingleDecodeTarget()
         {
             bool playbackAtrac = Utils.GetBool("PlaybackATRAC", false);
@@ -731,22 +398,21 @@ namespace ATRACTool_Reloaded
         private static bool DecodeNus3Bank(string file, string? singleOutputPath, IProgress<int> p, CancellationToken cToken)
         {
             var decodeItems = new List<Nus3BankDecodeWorkItem>();
-            int completed = 0;
-            int targetCount;
-
+            // PCM copies finish before compressed streams. Keep the TONE order for loop metadata.
+            List<string>? previewPaths = Generic.IsPlaybackNus3Bank ? [] : null;
+            int completed = Generic.Nus3BankOutputCount;
             using (var bank = Nus3BankFile.Load(file))
             {
-                var targetTones = Generic.Nus3BankExtractEmbedded
-                    ? bank.ExtractableTones.ToList()
-                    : bank.DecodableWaveTones.ToList();
-                if (targetTones.Count == 0)
+                bool extractEmbedded = Generic.Nus3BankExtractEmbedded;
+                var targetTones = extractEmbedded ? bank.ExtractableTones : bank.DecodableWaveTones;
+                int targetCount = extractEmbedded ? bank.ExtractableToneCount : bank.DecodableWaveToneCount;
+                if (targetCount == 0)
                 {
                     FormMain.DebugWarn(Localization.NotNUSoundDecodeTarget + file);
                     return false;
                 }
 
-                targetCount = targetTones.Count;
-                bool useSingleOutput = !Generic.Nus3BankExtractEmbedded && targetTones.Count == 1 && !string.IsNullOrWhiteSpace(singleOutputPath);
+                bool useSingleOutput = !extractEmbedded && targetCount == 1 && !string.IsNullOrWhiteSpace(singleOutputPath);
 
                 foreach (var tone in targetTones)
                 {
@@ -755,30 +421,28 @@ namespace ATRACTool_Reloaded
 
                     string encodedExt = GetEmbeddedSubfileExtension(tone.Codec);
                     string encodedPath = Path.Combine(TempDirectory, bank.MakeToneOutputName(tone, encodedExt));
+                    if (extractEmbedded)
+                    {
+                        bank.ExtractToneToFile(tone, encodedPath, cToken);
+                        completed++;
+                        p.Report(completed);
+                        continue;
+                    }
+
                     string wavPath = useSingleOutput
                         ? singleOutputPath!
                         : Path.Combine(TempDirectory, bank.MakeToneOutputName(tone, ".wav"));
-
-                    if (Generic.Nus3BankExtractEmbedded)
-                    {
-                        bank.ExtractToneToFile(tone, encodedPath);
-                        completed++;
-                        p.Report(completed);
-                        continue;
-                    }
-
+                    previewPaths?.Add(wavPath);
                     if (tone.Codec == Nus3SubfileCodec.PcmWave)
                     {
-                        bank.ExtractToneToFile(tone, wavPath);
-                        if (Generic.IsPlaybackNus3Bank)
-                            Generic.Nus3BankPlaybackTempPaths.Add(wavPath);
+                        bank.ExtractToneToFile(tone, wavPath, cToken);
 
                         completed++;
                         p.Report(completed);
                         continue;
                     }
 
-                    bank.ExtractToneToFile(tone, encodedPath);
+                    bank.ExtractToneToFile(tone, encodedPath, cToken);
                     decodeItems.Add(new Nus3BankDecodeWorkItem
                     {
                         Codec = tone.Codec,
@@ -803,9 +467,6 @@ namespace ATRACTool_Reloaded
                 if (!decoded)
                     return false;
 
-                if (Generic.IsPlaybackNus3Bank)
-                    Generic.Nus3BankPlaybackTempPaths.Add(item.WavPath);
-
                 try
                 {
                     if (File.Exists(item.EncodedPath))
@@ -820,7 +481,9 @@ namespace ATRACTool_Reloaded
                 p.Report(completed);
             }
 
-            Generic.Nus3BankOutputCount += targetCount;
+            if (previewPaths != null)
+                Generic.Nus3BankPlaybackTempPaths.AddRange(previewPaths);
+            Generic.Nus3BankOutputCount = completed;
             return true;
         }
 
@@ -1015,13 +678,18 @@ namespace ATRACTool_Reloaded
             Span<byte> pcmFrames = stackalloc byte[28 * 8 * sizeof(short)];
             ivag.Position = info.DataOffset;
             int samplesWritten = 0;
+            long nextProgressTick = Environment.TickCount64;
             for (int group = 0; group < info.FrameGroups && samplesWritten < info.SampleCount; group++)
             {
                 if ((group & 0x1FF) == 0)
                 {
                     cToken.ThrowIfCancellationRequested();
-                    if (Directory.Exists(TempDirectory))
+                    long now = Environment.TickCount64;
+                    if (now >= nextProgressTick)
+                    {
                         progress.Report(progressValueProvider?.Invoke() ?? CountTopDirectoryFiles(TempDirectory));
+                        nextProgressTick = now + ProgressDirectoryPollIntervalMs;
+                    }
                 }
 
                 Span<byte> currentCompressedFrames = compressedFrames[..(info.Channels * 0x10)];
@@ -1191,6 +859,45 @@ namespace ATRACTool_Reloaded
             return false;
         }
 
+        private static bool DecodeAtrac3File(string input, string output, Constants.ATRAC3ConsoleType configured,
+            IProgress<int> progress, CancellationToken token)
+        {
+            // Some AT3 files wrap a RIFF stream in a 16-byte SFH header plus padding.
+            // The console tools only accept the inner RIFF, not the original wrapper.
+            using var source = File.OpenRead(input);
+            Span<byte> header = stackalloc byte[28];
+            string? staged = null;
+            try
+            {
+                if (source.ReadAtLeast(header, header.Length, false) == header.Length && Utils.HasSfhRiffHeader(header, source.Length))
+                {
+                    staged = Path.Combine(TempDirectory, $"sfh-{Guid.NewGuid():N}.at3");
+                    source.Position = 16;
+                    long remaining = BinaryPrimitives.ReadUInt32BigEndian(header[8..]);
+                    using var target = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    var block = ArrayPool<byte>.Shared.Rent(81920);
+                    try
+                    {
+                        while (remaining > 0)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            int size = (int)Math.Min(remaining, block.Length);
+                            source.ReadExactly(block.AsSpan(0, size));
+                            target.Write(block, 0, size);
+                            remaining -= size;
+                        }
+                    }
+                    finally { ArrayPool<byte>.Shared.Return(block); }
+                    FormMain.DebugInfo($"[Decode] Unwrapped SFH: {input}");
+                }
+                source.Close();
+                string file = staged ?? input;
+                var console = ResolveAtrac3DecoderConsole(file, configured);
+                return RunAtracTool(Atrac3Tools[console], Generic.DecodeParamAT3, file, output, progress, token);
+            }
+            finally { if (staged != null) TryDeleteFile(staged); }
+        }
+
         private static Constants.ATRAC3ConsoleType ResolveAtrac3DecoderConsole(
             string path,
             Constants.ATRAC3ConsoleType configuredConsole)
@@ -1237,17 +944,7 @@ namespace ATRACTool_Reloaded
 
         private static string ReadCurrentProcessLog()
         {
-            try
-            {
-                if (Generic.Log is null)
-                    return string.Empty;
-
-                return Utils.LogSplit(Generic.Log) ?? string.Empty;
-            }
-            catch
-            {
-                return string.Empty;
-            }
+            return Utils.LogSplit(Generic.Log);
         }
 
         private static void TryDeleteFile(string path)
@@ -1257,8 +954,9 @@ namespace ATRACTool_Reloaded
                 if (File.Exists(path))
                     File.Delete(path);
             }
-            catch
+            catch (Exception ex)
             {
+                FormMain.DebugWarn($"[File] Cleanup failed. path={path}, error={ex.Message}");
             }
         }
 
@@ -1284,7 +982,7 @@ namespace ATRACTool_Reloaded
         /// </summary>
         private static bool EncodeSingleFile(IProgress<int> p, CancellationToken cToken)
         {
-            bool mloop = Generic.MultipleFilesLoopOKFlags[0];
+            bool mloop = TryGetStoredLoopPoints(0, out int storedLoopStart, out int storedLoopEnd);
             bool atracEncodeSource = Utils.GetBool("ATRACEncodeSource", false);
             FormMain.DebugInfo($"[Encode] Single file started. atracFlag={Generic.ATRACFlag}, loop={mloop}, atracEncodeSource={atracEncodeSource}");
 
@@ -1344,8 +1042,8 @@ namespace ATRACTool_Reloaded
                             Generic.EncodeParamAT3 = BuildAtracEncodeParam(
                                 atrac3Params,
                                 mloop,
-                                Generic.MultipleLoopStarts.Length > 0 ? Generic.MultipleLoopStarts[0] : 0,
-                                Generic.MultipleLoopEnds.Length > 0 ? Generic.MultipleLoopEnds[0] : 0,
+                                storedLoopStart,
+                                storedLoopEnd,
                                 Generic.lpcreate,
                                 fileIndex: 0);
 
@@ -1399,17 +1097,14 @@ namespace ATRACTool_Reloaded
                                     if (mloop)
                                     {
                                         Generic.EncodeParamAT9 = atrac9Params;
-                                        Generic.EncodeParamAT9 += " -loop " + Generic.MultipleLoopStarts[0] + " " + Generic.MultipleLoopEnds[0];
+                                        Generic.EncodeParamAT9 += " -loop " + storedLoopStart + " " + storedLoopEnd;
                                     }
                                     else
                                     {
                                         if (Generic.lpcreate != false)
                                         {
                                             Generic.lpcreatev2 = true;
-                                            using FormLPC form = new(true);
-                                            FormProgressInstance.Invoke(new Action(() => FormProgressInstance.Enabled = false));
-                                            form.ShowDialog();
-                                            FormProgressInstance.Invoke(new Action(() => FormProgressInstance.Enabled = true));
+                                            ShowOwnedDialog(() => new FormLPC(true));
                                             Generic.EncodeParamAT9 = atrac9Params;
                                             Generic.EncodeParamAT9 += Generic.LPCSuffix;
                                         }
@@ -1437,17 +1132,14 @@ namespace ATRACTool_Reloaded
                                     if (mloop)
                                     {
                                         Generic.EncodeParamAT9 = atrac9Params;
-                                        Generic.EncodeParamAT9 += " -loop " + Generic.MultipleLoopStarts[0] + " " + Generic.MultipleLoopEnds[0];
+                                        Generic.EncodeParamAT9 += " -loop " + storedLoopStart + " " + storedLoopEnd;
                                     }
                                     else
                                     {
                                         if (Generic.lpcreate != false)
                                         {
                                             Generic.lpcreatev2 = true;
-                                            using FormLPC form = new(true);
-                                            FormProgressInstance.Invoke(new Action(() => FormProgressInstance.Enabled = false));
-                                            form.ShowDialog();
-                                            FormProgressInstance.Invoke(new Action(() => FormProgressInstance.Enabled = true));
+                                            ShowOwnedDialog(() => new FormLPC(true));
                                             Generic.EncodeParamAT9 = atrac9Params;
                                             Generic.EncodeParamAT9 += Generic.LPCSuffix;
                                         }
@@ -1506,41 +1198,26 @@ namespace ATRACTool_Reloaded
                             FormMain.DebugInfo("Loading File: " + Generic.OriginOpenFilePaths[0]);
 
                             // ★UIスレッドで ShowDialog し、その戻り値を取得
-                            var dr = (DialogResult)FormProgressInstance.Invoke(new Func<DialogResult>(() =>
-                            {
-                                using var form = new FormWalkmanInformations(job);
-                                FormProgressInstance.Enabled = false;
-                                try
-                                {
-                                    return form.ShowDialog(FormProgressInstance);
-                                }
-                                finally
-                                {
-                                    FormProgressInstance.Enabled = true;
-                                }
-                            }));
+                            var dr = ShowOwnedDialog(() => new FormWalkmanInformations(job));
 
                             // ★OK以外は全体中止にする
-                            if (dr != DialogResult.OK)
+                            if (dr != System.Windows.Forms.DialogResult.OK)
                             {
                                 try { Common.Generic.cts?.Cancel(); } catch { }
                                 return false; // ←ここで上位に伝播できる
                             }
-                            /*FormProgressInstance.Invoke(new Action(() =>
-                            {
-                                using var form = new FormWalkmanInformations(job);
-                                FormProgressInstance.Enabled = false;
-                                if (form.ShowDialog(FormProgressInstance) != DialogResult.OK)
-                                {
-                                    FormProgressInstance.Enabled = true;
-                                    return;
-                                }
-                            }));*/
                         }
 
+                        using var walkmanPcmSession = new AudioWorkSession();
+                        string walkmanInput = job.WorkPath;
+                        if (string.Equals(job.Meta.FileType, "OMAP", StringComparison.OrdinalIgnoreCase))
+                        {
+                            walkmanInput = walkmanPcmSession.NewPath(".wav");
+                            AtracPcmPipeline.Normalize(job.WorkPath, walkmanInput, 44100, false, cToken, FormMain.DebugInfo);
+                        }
                         string walkmanParam = Common.Utils.BuildTraConvArgsForJob(
                             job,
-                            job.WorkPath,   // WAV or 元ファイル
+                            walkmanInput,
                             outPath
                         );
 
@@ -1557,7 +1234,7 @@ namespace ATRACTool_Reloaded
                         if (!RunAtracTool(
                             Generic.Walkman_TraConv,
                             walkmanParam,
-                            job.WorkPath,
+                            walkmanInput,
                             outPath,
                             p,
                             cToken))
@@ -1995,14 +1672,39 @@ namespace ATRACTool_Reloaded
             encoderInputPath = inputPath;
             sourceSamplingRate = targetSamplingRate;
 
-            if (!Nus3BankFile.TryReadRiffWaveSampleRate(inputPath, out sourceSamplingRate))
+            if (!codecName.StartsWith("MiniDisc", StringComparison.OrdinalIgnoreCase))
             {
-                FormMain.DebugWarn($"[Encode] {codecName} input sample rate could not be read. Encoding the original input. input={inputPath}, targetRate={targetSamplingRate}");
-                return true;
+                if (!Nus3BankFile.TryReadRiffWaveSampleRate(inputPath, out sourceSamplingRate))
+                {
+                    FormMain.DebugWarn($"[Encode] {codecName} input sample rate could not be read. Encoding the original input. input={inputPath}, targetRate={targetSamplingRate}");
+                    return true;
+                }
+    
+                if (sourceSamplingRate == targetSamplingRate)
+                    return true;
+    
             }
-
-            if (sourceSamplingRate == targetSamplingRate)
-                return true;
+            else
+            {
+                try
+                {
+                    using var source = new WaveFileReader(inputPath);
+                    sourceSamplingRate = source.WaveFormat.SampleRate;
+                    if (source.Length <= 0 || source.Length % source.WaveFormat.BlockAlign != 0 || source.WaveFormat.Channels is < 1 or > 2)
+                        throw new InvalidDataException("Encoder input must contain complete mono/stereo PCM frames.");
+                    // at3tool automatically imports WAV smpl loops even without -loop.
+                    // Rewrap only looped MiniDisc inputs as plain PCM, without resampling.
+                    if (sourceSamplingRate == targetSamplingRate && source.WaveFormat.Encoding == WaveFormatEncoding.Pcm &&
+                        source.WaveFormat.BitsPerSample == 16 && !Nus3BankFile.TryReadRiffLoopChunk(inputPath, out _, out _))
+                        return true;
+                }
+                catch (Exception ex)
+                {
+                    FormMain.DebugError($"[Encode] Invalid PCM input: {inputPath}: {ex.Message}");
+                    return false;
+                }
+    
+            }
 
             string resampleKey = $"{Path.GetFileNameWithoutExtension(originPath)}__{codecName.ToLowerInvariant()}_{targetSamplingRate}";
             string resampledPath = Utils.MakeTempUniquePath(
@@ -2038,6 +1740,12 @@ namespace ATRACTool_Reloaded
 
         private static string ResampleWaveFileForAtrac(string inputPath, string outputPath, int targetSamplingRate, string codecName)
         {
+            if (codecName.StartsWith("MiniDisc", StringComparison.OrdinalIgnoreCase))
+            {
+                AtracPcmPipeline.Normalize(inputPath, outputPath, targetSamplingRate, false,
+                    Generic.cts?.Token ?? CancellationToken.None, FormMain.DebugInfo);
+                return "Float PCM / WDL SRC / TPDF PCM16";
+            }
             try
             {
                 using var reader = new WaveFileReader(inputPath);
@@ -2163,38 +1871,14 @@ namespace ATRACTool_Reloaded
                 {
                     var job = Generic.InputJobs[i];
 
-                    var dr = (DialogResult)FormProgressInstance.Invoke(new Func<DialogResult>(() =>
-                    {
-                        using var form = new FormWalkmanInformations(job);
-                        FormProgressInstance.Enabled = false;
-                        try
-                        {
-                            return form.ShowDialog(FormProgressInstance);
-                        }
-                        finally
-                        {
-                            FormProgressInstance.Enabled = true;
-                        }
-                    }));
+                    var dr = ShowOwnedDialog(() => new FormWalkmanInformations(job));
 
                     // ★OK以外なら即座に全体中止
-                    if (dr != DialogResult.OK)
+                    if (dr != System.Windows.Forms.DialogResult.OK)
                     {
                         try { Common.Generic.cts?.Cancel(); } catch { }
                         return false;
                     }
-                    /*FormProgressInstance.Invoke(new Action(() =>
-                    {
-                        using var form = new FormWalkmanInformations(job);
-                        FormProgressInstance.Enabled = false;
-                        if (form.ShowDialog(FormProgressInstance) != DialogResult.OK)
-                        {
-                            // 途中キャンセルなら中断
-                            FormProgressInstance.Enabled = true;
-                            return;
-                        }
-                        FormProgressInstance.Enabled = true;
-                    }));*/
                 }
             }
 
@@ -2220,7 +1904,13 @@ namespace ATRACTool_Reloaded
                     FormMain.DebugInfo($"[Encode] Walkman file started. index={i + 1}/{jobs.Count}, input={job.WorkPath}, origin={job.OriginPath}");
 
                     // 入力は WorkPath（WAV化済みなら WAV）
+                    using var walkmanPcmSession = new AudioWorkSession();
                     string inFile = job.WorkPath;
+                    if (string.Equals(job.Meta.FileType, "OMAP", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inFile = walkmanPcmSession.NewPath(".wav");
+                        AtracPcmPipeline.Normalize(job.WorkPath, inFile, 44100, false, cToken, FormMain.DebugInfo);
+                    }
 
                     // 拡張子は Walkman 用（.oma など）
                     Common.Generic.ATRACExt = Common.Generic.WalkmanMultiConvExt;
@@ -2264,8 +1954,8 @@ namespace ATRACTool_Reloaded
             foreach (MultipleEncodeItem encodeItem in encodeItems)
             {
                 int sourceIndex = encodeItem.SourceIndex;
-                int loopIndex = sourceIndex >= 0 && sourceIndex < Generic.MultipleFilesLoopOKFlags.Length ? sourceIndex : mpfloop;
-                bool mloop = loopIndex < Generic.MultipleFilesLoopOKFlags.Length && Generic.MultipleFilesLoopOKFlags[loopIndex];
+                int loopIndex = sourceIndex >= 0 ? sourceIndex : mpfloop;
+                bool mloop = TryGetStoredLoopPoints(loopIndex, out int storedLoopStart, out int storedLoopEnd);
                 string file = encodeItem.InputPath;
                 string originPath = encodeItem.OriginPath;
                 string streamName = encodeItem.StreamName;
@@ -2283,8 +1973,8 @@ namespace ATRACTool_Reloaded
 
                             bool isAtrac3Ps3 = atrac3Console == Constants.ATRAC3ConsoleType.PS3;
                             int targetSamplingRate = isAtrac3Ps3 ? 48000 : 44100;
-                            int loopStart = loopIndex < Generic.MultipleLoopStarts.Length ? Generic.MultipleLoopStarts[loopIndex] : 0;
-                            int loopEnd = loopIndex < Generic.MultipleLoopEnds.Length ? Generic.MultipleLoopEnds[loopIndex] : 0;
+                            int loopStart = storedLoopStart;
+                            int loopEnd = storedLoopEnd;
                             string encoderInputPath = file;
                             int sourceSamplingRate = targetSamplingRate;
 
@@ -2364,8 +2054,8 @@ namespace ATRACTool_Reloaded
                             int targetSamplingRate = Generic.Nus3BankEncodeSamplingRate is 48000 or 24000 or 12000
                                 ? Generic.Nus3BankEncodeSamplingRate
                                 : 48000;
-                            int loopStart = loopIndex < Generic.MultipleLoopStarts.Length ? Generic.MultipleLoopStarts[loopIndex] : 0;
-                            int loopEnd = loopIndex < Generic.MultipleLoopEnds.Length ? Generic.MultipleLoopEnds[loopIndex] : 0;
+                            int loopStart = storedLoopStart;
+                            int loopEnd = storedLoopEnd;
                             string encoderInputPath = file;
                             int sourceSamplingRate = targetSamplingRate;
 
@@ -2495,6 +2185,10 @@ namespace ATRACTool_Reloaded
             bool isAtracdenc = Path.GetFileName(toolPath)
                 .Equals("atracdenc.exe", StringComparison.OrdinalIgnoreCase);
             bool isDecode = Regex.IsMatch(parameterTemplate, @"(?:^|\s)-d(?:\s|$)", RegexOptions.IgnoreCase);
+            // Validate before touching output or staging files. Disabled settings
+            // add no arguments and retain the original command exactly.
+            string[] extraArguments = isAtracdenc ? AtracdencOptions.Current(isDecode ? AtracdencMode.Decode : AtracdencMode.Atrac1) : [];
+            if (isAtracdenc) PortableAtracAudio.GuardDistinctPaths(inputFile, outputFile);
             bool stageAtracdencInput = isAtracdenc && RequiresAtracdencPathStaging(inputFile);
             string toolInputFile = inputFile;
             string toolOutputFile = outputFile;
@@ -2529,6 +2223,8 @@ namespace ATRACTool_Reloaded
                     .Replace("$OutFile", "\"" + toolOutputFile + "\"")
                     .Replace("at3tool ", "")
                     .Replace("atracdenc ", "");
+                if (extraArguments.Length != 0) arguments += " " + string.Join(" ", extraArguments);
+                FormMain.DebugInfo($"[MiniDisc] Command: {Path.GetFileName(toolPath)} {arguments}");
                 using Process? process = Process.Start(new ProcessStartInfo
                 {
                     FileName = toolPath,
@@ -2620,6 +2316,23 @@ namespace ATRACTool_Reloaded
             IProgress<int> progress,
             CancellationToken cToken)
         {
+            // Some older exports have a .oma suffix but contain a PCM RIFF file.
+            try
+            {
+                if (ManagedAudioConverter.IsPcmWave(inputFile))
+                {
+                    FormMain.DebugInfo($"[Walkman] PCM WAV in .oma input: {inputFile}");
+                    ManagedAudioConverter.DecodeToWave(inputFile, outputFile, null, cToken);
+                    return true;
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                FormMain.DebugError($"[Walkman] WAV detection or conversion failed. input={inputFile}, error={ex}");
+                return false;
+            }
+
             if (!File.Exists(Generic.Walkman_TraConv))
             {
                 FormMain.DebugError($"[Walkman] TraConv was not found. path={Generic.Walkman_TraConv}");
@@ -2759,8 +2472,17 @@ namespace ATRACTool_Reloaded
             IProgress<int> progress,
             CancellationToken cToken,
             Func<int>? progressValueProvider = null,
-            bool forceLoopExpandedDecodeNormalization = false)
+            bool forceLoopExpandedDecodeNormalization = false,
+            Action<string>? logCapture = null)
         {
+            if (!TryValidateAtracEncodeLoop(toolPath, parameterTemplate, inputFile, out string loopValidationError))
+            {
+                Generic.Log = loopValidationError;
+                logCapture?.Invoke(loopValidationError);
+                FormMain.DebugError($"[ExternalTool] ATRAC loop validation failed. tool={Path.GetFileName(toolPath)}, input={inputFile}, error={loopValidationError}");
+                return false;
+            }
+
             bool normalizeLoopExpandedDecode =
                 forceLoopExpandedDecodeNormalization ||
                 IsAtracDecodeCommand(parameterTemplate, inputFile, outputFile);
@@ -2780,6 +2502,7 @@ namespace ATRACTool_Reloaded
                 Arguments = args,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 CreateNoWindow = true
             };
 
@@ -2801,11 +2524,42 @@ namespace ATRACTool_Reloaded
                 return false;
             }
 
-            // デバッグ用ログはこれまで通り Generic.Log に保持
-            Generic.Log = ps.StandardOutput;
+            bool processCompleted;
+            using (ps)
+            {
+                // Redirected streams must be drained while the child is running;
+                // otherwise a verbose tool can block after filling the pipe buffer.
+                Task<string> standardOutputTask = ReadToolStreamAsync(ps.StandardOutput);
+                Task<string> standardErrorTask = ReadToolStreamAsync(ps.StandardError);
+                processCompleted = WaitForProcessExit(
+                    ps,
+                    Path.GetFileName(toolPath),
+                    progress,
+                    cToken,
+                    progressValueProvider);
 
-            if (!WaitForProcessExit(ps, Path.GetFileName(toolPath), progress, cToken, progressValueProvider))
+                string toolLog = ReadToolOutput(standardOutputTask, standardErrorTask);
+                Generic.Log = toolLog;
+                logCapture?.Invoke(toolLog);
+            }
+
+            if (!processCompleted)
                 return false;
+
+            // at9tool interprets the last sample as inclusive. Preserve its rate
+            // conversion, but store the application's exclusive loop end in RIFF form.
+            if (Path.GetFileName(toolPath).EndsWith("at9tool.exe", StringComparison.OrdinalIgnoreCase) &&
+                TryGetLoopPointSamples(parameterTemplate, out _, out _) &&
+                Nus3BankFile.TryReadRiffLoopChunk(outputFile, out uint start, out uint end) &&
+                end <= int.MaxValue && end > start)
+            {
+                var range = new Nus3RiffLoopPoints((int)start, (int)end, 0, -1);
+                if (!Nus3BankFile.TryWriteRiffLoopChunk(outputFile, range))
+                {
+                    FormMain.DebugError($"[Encode] Failed to normalize ATRAC9 loop end. path={outputFile}");
+                    return false;
+                }
+            }
 
             if (normalizeLoopExpandedDecode &&
                 !TryTrimLoopExpandedAtracDecode(
@@ -2887,13 +2641,22 @@ namespace ATRACTool_Reloaded
                 int maximumRepeatRemovals = removeNestedRepeatChain ? 16 : 1;
                 int removedRepeatCount = 0;
 
-                while (removedRepeatCount < maximumRepeatRemovals &&
+                // A periodic signal can correlate across every adjacent window. Do not
+                // infer an extra decoder repeat from a short loop or a continuing tone.
+                while (loopFrames >= 1024 && removedRepeatCount < maximumRepeatRemovals &&
                        actualSampleFrames >= loopEnd + loopFrames &&
                        actualSampleFrames - loopFrames >= loopEnd)
                 {
                     double correlation = MeasureWaveRangeCorrelation(decodedWavePath, loopStart, loopEnd, loopEnd);
                     FormMain.DebugInfo($"[Decode] Nested loop check. input={encodedPath}, loop={loopStart}-{loopEnd}, samples={actualSampleFrames}, correlation={correlation:F6}, threshold={minimumCorrelation:F2}");
                     if (correlation < minimumCorrelation)
+                        break;
+
+                    // If the same pattern is present immediately before the loop too,
+                    // this is sustained input, not evidence of a duplicate decode.
+                    long leadIn = Math.Min(loopStart, Math.Min(loopFrames, 8192));
+                    if (leadIn >= 256 && MeasureWaveRangeCorrelation(decodedWavePath,
+                        loopStart - leadIn, loopStart, loopEnd - leadIn) >= minimumCorrelation)
                         break;
 
                     RewriteWaveWithoutFrameRange(decodedWavePath, tempPath, loopEnd, loopFrames);
@@ -3008,7 +2771,7 @@ namespace ATRACTool_Reloaded
             if (sourceFrames <= 0 || comparisonStartFrame < 0 || comparisonStartFrame + sourceFrames > reader.SampleCount)
                 return 0;
 
-            int windowFrames = (int)Math.Min(8192, Math.Max(1024, sourceFrames / 16));
+            int windowFrames = (int)Math.Min(sourceFrames, Math.Min(8192, Math.Max(1024, sourceFrames / 16)));
             int windowBytes = checked(windowFrames * reader.BlockAlign);
             byte[] sourceBuffer = ArrayPool<byte>.Shared.Rent(windowBytes);
             byte[] comparisonBuffer = ArrayPool<byte>.Shared.Rent(windowBytes);
@@ -3089,6 +2852,7 @@ namespace ATRACTool_Reloaded
             IProgress<int> progress,
             CancellationToken cToken)
         {
+            string toolLog = string.Empty;
             // まず通常の実行（RunAtracTool）を使う
             bool ok = RunAtracTool(
                 toolPath,
@@ -3096,7 +2860,8 @@ namespace ATRACTool_Reloaded
                 inputFile,
                 outputFile,
                 progress,
-                cToken);
+                cToken,
+                logCapture: log => toolLog = log);
 
             if (!ok)
             {
@@ -3108,24 +2873,43 @@ namespace ATRACTool_Reloaded
             try
             {
                 var fi = new FileInfo(outputFile);
-                if (fi.Exists && fi.Length == 0 && Generic.Log != null)
+                if (!fi.Exists || fi.Length == 0)
                 {
-                    FormMain.DebugError($"[ExternalTool] Output file is empty. output={outputFile}");
-                    string text = "'" + originalFileName + "' " + Utils.LogSplit(Generic.Log);
-                    MessageBox.Show(
-                        text,
-                        Localization.MSGBoxErrorCaption,
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                    FormMain.DebugError($"[ExternalTool] Output file is missing or empty. output={outputFile}");
+                    string text = "'" + originalFileName + "' " + Utils.LogSplit(toolLog);
+                    ShowConversionError(text);
+                    TryDeleteFile(outputFile);
+                    return false;
                 }
             }
             catch (Exception ex)
             {
-                // ファイルアクセスで何か起きても、ここでは無視（変換自体は完了している）
-                FormMain.DebugWarn($"[ExternalTool] Output validation failed. output={outputFile}, error={ex.Message}");
+                FormMain.DebugError($"[ExternalTool] Output validation failed. output={outputFile}, error={ex}");
+                return false;
             }
 
             return true;
+        }
+
+        private static bool TryGetStoredLoopPoints(int index, out int loopStart, out int loopEnd)
+        {
+            loopStart = 0;
+            loopEnd = 0;
+            if (index < 0 ||
+                Generic.MultipleFilesLoopOKFlags is null ||
+                Generic.MultipleLoopStarts is null ||
+                Generic.MultipleLoopEnds is null ||
+                index >= Generic.MultipleFilesLoopOKFlags.Length ||
+                index >= Generic.MultipleLoopStarts.Length ||
+                index >= Generic.MultipleLoopEnds.Length ||
+                !Generic.MultipleFilesLoopOKFlags[index])
+            {
+                return false;
+            }
+
+            loopStart = Generic.MultipleLoopStarts[index];
+            loopEnd = Generic.MultipleLoopEnds[index];
+            return loopStart >= 0 && loopEnd > loopStart;
         }
 
         /// <summary>
@@ -3155,10 +2939,7 @@ namespace ATRACTool_Reloaded
                     Generic.lpcreatev2 = true;
                     Generic.files = fileIndex;
 
-                    using FormLPC form = new(true);
-                    FormProgressInstance.Invoke(new Action(() => FormProgressInstance.Enabled = false));
-                    form.ShowDialog();
-                    FormProgressInstance.Invoke(new Action(() => FormProgressInstance.Enabled = true));
+                    ShowOwnedDialog(() => new FormLPC(true));
 
                     param += Generic.LPCSuffix;
                 }
@@ -3178,50 +2959,111 @@ namespace ATRACTool_Reloaded
             string processInfo = BuildProcessInfo(ps, processLabel);
             Stopwatch progressTimer = Stopwatch.StartNew();
 
+            while (true)
+            {
+                if (cToken.IsCancellationRequested)
+                {
+                    FormMain.DebugWarn($"[ExternalTool] Cancellation requested. process={processInfo}");
+                    KillProcessTreeAndWait(ps, processInfo);
+                    return false;
+                }
+
+                if (ps.WaitForExit(50))
+                    break;
+
+                // 疑似進捗
+                if (progressTimer.ElapsedMilliseconds >= ProgressDirectoryPollIntervalMs)
+                {
+                    int progressValue = progressValueProvider?.Invoke() ?? CountTopDirectoryFiles(tempPath);
+                    progress.Report(progressValue);
+                    progressTimer.Restart();
+                }
+            }
+
+            try { ps.WaitForExit(); } catch { }
             try
             {
-                while (!ps.HasExited)
+                int exitCode = ps.ExitCode;
+                if (exitCode == 0)
                 {
-                    if (cToken.IsCancellationRequested)
-                    {
-                        FormMain.DebugWarn($"[ExternalTool] Cancellation requested. process={processInfo}");
-                        KillProcessTreeAndWait(ps, processInfo);
-                        return false;
-                    }
-
-                    // 疑似進捗
-                    if (progressTimer.ElapsedMilliseconds >= ProgressDirectoryPollIntervalMs && Directory.Exists(tempPath))
-                    {
-                        int progressValue = progressValueProvider?.Invoke() ?? CountTopDirectoryFiles(tempPath);
-                        progress.Report(progressValue);
-                        progressTimer.Restart();
-                    }
-
-                    Thread.Sleep(50); // CPU に優しい
+                    FormMain.DebugInfo($"[ExternalTool] Completed. process={processInfo}, exitCode={exitCode}");
                 }
-
-                try { ps.WaitForExit(); } catch { }
-                try
+                else
                 {
-                    int exitCode = ps.ExitCode;
-                    if (exitCode == 0)
-                    {
-                        FormMain.DebugInfo($"[ExternalTool] Completed. process={processInfo}, exitCode={exitCode}");
-                    }
-                    else
-                    {
-                        FormMain.DebugWarn($"[ExternalTool] Completed with non-zero exit code. process={processInfo}, exitCode={exitCode}");
-                    }
+                    FormMain.DebugError($"[ExternalTool] Failed. process={processInfo}, exitCode={exitCode}");
+                    return false;
                 }
-                catch (Exception ex)
-                {
-                    FormMain.DebugWarn($"[ExternalTool] Exit code unavailable. process={processInfo}, error={ex.Message}");
-                }
-                return true;
             }
-            finally
+            catch (Exception ex)
             {
-                try { ps.Close(); } catch { }
+                FormMain.DebugWarn($"[ExternalTool] Exit code unavailable. process={processInfo}, error={ex.Message}");
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryValidateAtracEncodeLoop(
+            string toolPath,
+            string parameterTemplate,
+            string inputFile,
+            out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            string parameters = parameterTemplate ?? string.Empty;
+            if (!Regex.IsMatch(parameters, @"(?:^|\s)-e(?:\s|$)", RegexOptions.IgnoreCase))
+                return true;
+
+            Match loopMatch = Regex.Match(
+                parameters,
+                @"(?:^|\s)-loop\s+(-?\d+)\s+(-?\d+)",
+                RegexOptions.IgnoreCase);
+            if (!loopMatch.Success)
+                return true;
+
+            if (!long.TryParse(loopMatch.Groups[1].Value, out long loopStart) ||
+                !long.TryParse(loopMatch.Groups[2].Value, out long loopEnd))
+            {
+                errorMessage = "The loop points could not be parsed.";
+                return false;
+            }
+
+            string toolName = Path.GetFileName(toolPath);
+            AtracLoopEncoder? encoder = toolName.Equals("psp_at3tool.exe", StringComparison.OrdinalIgnoreCase) ||
+                toolName.Equals("ps3_at3tool.exe", StringComparison.OrdinalIgnoreCase)
+                ? AtracLoopEncoder.Atrac3
+                : toolName.Equals("psv_at9tool.exe", StringComparison.OrdinalIgnoreCase)
+                    ? AtracLoopEncoder.Atrac9Psv
+                    : toolName.Equals("ps4_at9tool.exe", StringComparison.OrdinalIgnoreCase)
+                        ? AtracLoopEncoder.Atrac9Ps4
+                        : null;
+            if (!encoder.HasValue)
+                return true;
+
+            try
+            {
+                using var waveReader = new WaveFileReader(inputFile);
+                int atrac9OutputSampleRate = 48000;
+                Match samplingMatch = Regex.Match(parameters, @"(?:^|\s)-fs\s+(\d+)", RegexOptions.IgnoreCase);
+                if (samplingMatch.Success &&
+                    int.TryParse(samplingMatch.Groups[1].Value, out int parsedSamplingRate))
+                {
+                    atrac9OutputSampleRate = parsedSamplingRate;
+                }
+
+                AtracLoopValidationResult validation = AtracLoopConstraints.Validate(
+                    encoder.Value,
+                    loopStart,
+                    loopEnd,
+                    waveReader.SampleCount,
+                    waveReader.WaveFormat.SampleRate,
+                    atrac9OutputSampleRate);
+                errorMessage = validation.ErrorMessage;
+                return validation.IsValid;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "The encoder input could not be inspected for loop validation: " + ex.Message;
+                return false;
             }
         }
 
@@ -3292,375 +3134,75 @@ namespace ATRACTool_Reloaded
             }
         }
 
-        private static bool WaitForConversion(Task conversionTask, IProgress<int> progress, CancellationToken cancellationToken)
+        private static async Task<string> ReadToolStreamAsync(StreamReader reader)
         {
-            string tempDir = TempDirectory;
-            bool cancelled = false;
-            Stopwatch progressTimer = Stopwatch.StartNew();
-
-            while (!conversionTask.IsCompleted)
-            {
-                // キャンセルは「フラグとして覚えておくだけ」
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    if (!cancelled)
-                    {
-                        FormMain.DebugWarn("[MediaToolkit] Cancellation requested.");
-                    }
-                    cancelled = true;
-                }
-
-                // 疑似進捗更新
-                if (progressTimer.ElapsedMilliseconds >= ProgressDirectoryPollIntervalMs && Directory.Exists(tempDir))
-                {
-                    int files = CountTopDirectoryFiles(tempDir);
-                    progress.Report(files);
-                    progressTimer.Restart();
-                }
-
-                // CPU を休ませる
-                Thread.Sleep(100);
-            }
-
-            // ここに来た時点で変換タスクは完了済み（成功 or 例外）
+            char[] buffer = ArrayPool<char>.Shared.Rent(4096);
+            var captured = new StringBuilder();
+            bool truncated = false;
             try
             {
-                // 例外があればここで投げられる
-                conversionTask.GetAwaiter().GetResult();
+                int read;
+                while ((read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+                {
+                    int remaining = MaxExternalToolLogChars - captured.Length;
+                    if (remaining > 0)
+                        captured.Append(buffer, 0, Math.Min(read, remaining));
+                    if (read > remaining)
+                        truncated = true;
+                }
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(buffer);
+            }
+
+            if (truncated)
+                captured.AppendLine().Append("[Tool output truncated]");
+            return captured.ToString();
+        }
+
+        private static string ReadToolOutput(Task<string> standardOutputTask, Task<string> standardErrorTask)
+        {
+            try
+            {
+                string standardOutput = standardOutputTask.GetAwaiter().GetResult();
+                string standardError = standardErrorTask.GetAwaiter().GetResult();
+                if (string.IsNullOrWhiteSpace(standardError))
+                    return standardOutput;
+                if (string.IsNullOrWhiteSpace(standardOutput))
+                    return standardError;
+
+                return standardOutput.TrimEnd() + Environment.NewLine + standardError;
             }
             catch (Exception ex)
             {
-                // MediaToolkit 内部での例外などは上位にそのまま投げる
-                FormMain.DebugError($"[MediaToolkit] Conversion failed. error={ex.GetBaseException()}");
-                throw;
-            }
-
-            // キャンセルフラグが立っていたら false（上位で「中止」として扱う）
-            if (cancelled)
-            {
-                FormMain.DebugWarn("[MediaToolkit] Conversion completed after cancellation request.");
-            }
-            return !cancelled;
-        }
-
-        private static bool AudioConverter_ATW_DoWork(IProgress<int> p, CancellationToken cToken)
-        {
-            //int length = Generic.OpenFilePaths.Length;
-            int length = (Generic.InputJobs != null && Generic.InputJobs.Count > 0) ? Generic.InputJobs.Count : Generic.OpenFilePaths.Length;
-            string ffpath = Path.Combine(Directory.GetCurrentDirectory(), "res", "ffmpeg.exe");
-
-            // WTAType から使うサンプルレートを決定
-            AudioSampleRate sampleRate = GetSampleRateFromWtaType(Generic.WTAmethod);
-            FormMain.DebugInfo($"[ATW] Dispatch. files={length}, sampleRate={sampleRate}, ffmpeg={ffpath}");
-
-            // 共通処理に委譲
-            return ConvertAudioToWave(p, cToken, ffpath, sampleRate, length);
-        }
-
-        private static AudioSampleRate GetSampleRateFromWtaType(Constants.WTAType method)
-        {
-            return method switch
-            {
-                Constants.WTAType.Hz44100 => AudioSampleRate.Hz44100,
-                Constants.WTAType.Hz48000 => AudioSampleRate.Hz48000,
-                Constants.WTAType.Hz8000 => (AudioSampleRate)8000,
-                Constants.WTAType.Hz12000 => (AudioSampleRate)12000,
-                Constants.WTAType.Hz16000 => (AudioSampleRate)16000,
-                Constants.WTAType.Hz24000 => (AudioSampleRate)24000,
-                Constants.WTAType.Hz32000 => (AudioSampleRate)32000,
-                _ => AudioSampleRate.Hz44100, // フォールバック
-            };
-        }
-
-        private static bool ConvertAudioToWave(
-    IProgress<int> p,
-    CancellationToken cToken,
-    string ffmpegPath,
-    AudioSampleRate sampleRate,
-    int length)
-        {
-            string tempDir = TempDirectory;
-            FormMain.DebugInfo($"[ATW] ConvertAudioToWave started. files={length}, sampleRate={sampleRate}");
-
-            // 進捗初期値
-            ReportTempFileCount(p, tempDir);
-
-            // ★ InputJobs が未構築なら、OpenFilePaths/OriginOpenFilePaths から最低限構築しておく（保険）
-            if (Generic.InputJobs == null || Generic.InputJobs.Count == 0)
-            {
-                FormMain.DebugWarn("[ATW] InputJobs missing. Rebuilding from OpenFilePaths.");
-                // ここはあなたの Common.Generic.BuildInputJobsFromPaths(...) 相当を呼ぶ
-                // 例: Common.Generic.BuildInputJobsFromPaths(Generic.OpenFilePaths, Generic.OriginOpenFilePaths);
-                Generic.BuildInputJobsFromPaths(Generic.OpenFilePaths, Generic.OriginOpenFilePaths);
-            }
-
-            if (Generic.InputJobs == null || Generic.InputJobs.Count == 0)
-            {
-                FormMain.DebugError("[ATW] ConvertAudioToWave failed: no input jobs.");
-                return false;
-            }
-
-            // ★ Engine はループ外で 1 回だけ生成（毎回 new Engine すると重い）
-            using var engine = new Engine(ffmpegPath);
-
-            if (length == 1)
-            {
-                // 入力は WorkPath
-                string inPath = Generic.InputJobs[0].WorkPath;
-
-                // 出力名は現行踏襲（SavePath の名前を使う）
-                FileInfo fiOutName = new(Generic.SavePath);
-                string outPath = Path.Combine(tempDir, fiOutName.Name);
-                //string outPath = BuildUniqueWavPath(tempDir, inPath);
-
-                var source = new MediaFile { Filename = inPath };
-                var output = new MediaFile { Filename = outPath };
-
-                var co = new ConversionOptions { AudioSampleRate = sampleRate };
-
-                FormMain.DebugInfo($"[ATW] File started. index=1/1, input={inPath}, output={outPath}");
-                var task = MTK_ConvertAsync(engine, source, output, co);
-                if (!WaitForConversion(task, p, cToken)) return false;
-
-                // ★ 成功したら WorkPath を wav に更新
-                Generic.InputJobs[0].WorkPath = outPath;
-                FormMain.DebugInfo($"[ATW] File completed. index=1/1, output={outPath}");
-                return true;
-            }
-            else
-            {
-                for (int i = 0; i < Generic.InputJobs.Count; i++)
-                {
-                    string inPath = Generic.InputJobs[i].WorkPath;
-                    FileInfo fi = new(inPath);
-
-                    /*string outPath = Path.Combine(
-                        tempDir,
-                        fi.Name.Replace(fi.Extension, "") + Utils.ATWSuffix() + ".wav"
-                    );*/
-                    string outPath = BuildUniqueWavPath(tempDir, inPath);
-
-                    var source = new MediaFile { Filename = inPath };
-                    var output = new MediaFile { Filename = outPath };
-                    var co = new ConversionOptions { AudioSampleRate = sampleRate };
-
-                    FormMain.DebugInfo($"[ATW] File started. index={i + 1}/{Generic.InputJobs.Count}, input={inPath}, output={outPath}");
-                    var task = MTK_ConvertAsync(engine, source, output, co);
-                    if (!WaitForConversion(task, p, cToken)) return false;
-
-                    // ★ 各ジョブの WorkPath を更新
-                    Generic.InputJobs[i].WorkPath = outPath;
-                    FormMain.DebugInfo($"[ATW] File completed. index={i + 1}/{Generic.InputJobs.Count}, output={outPath}");
-                }
-                FormMain.DebugInfo($"[ATW] ConvertAudioToWave completed. files={Generic.InputJobs.Count}");
-                return true;
+                FormMain.DebugWarn($"[ExternalTool] Failed to read redirected output. error={ex.Message}");
+                return string.Empty;
             }
         }
 
-        private static bool RunMediaToolkitDecodeToWav(
-    Engine engine,
-    string inFile,
-    string outWav,
-    IProgress<int> p,
-    CancellationToken cToken)
+        private static bool RunManagedDecodeToWav(
+            string inFile,
+            string outWav,
+            int? targetSampleRate,
+            IProgress<int> p,
+            CancellationToken cToken)
         {
-            // outWav は必ず .wav に寄せる
             if (!string.Equals(Path.GetExtension(outWav), ".wav", StringComparison.OrdinalIgnoreCase))
                 outWav = Path.ChangeExtension(outWav, ".wav");
 
-            // 出力先ディレクトリ
             Directory.CreateDirectory(Path.GetDirectoryName(outWav)!);
-            FormMain.DebugInfo($"[MediaToolkit] Decode to WAV started. input={inFile}, output={outWav}");
-
-            var source = new MediaFile { Filename = inFile };
-            var output = new MediaFile { Filename = outWav };
-
-            // デコードなので基本は co なしでも良いですが、安定のため明示しておきます
-            // （不要なら消してもOK）
-            var co = new ConversionOptions
-            {
-                // サンプルレートを固定したいなら指定（好み）
-                // AudioSampleRate = AudioSampleRate.Hz44100,
-            };
-
-            var task = MTK_ConvertAsync(engine, source, output, co);
-
-            // 既存の疑似進捗＋キャンセル判定を流用
-            // WaitForConversion は「キャンセル要求が来たら false」を返す設計
-            bool result = WaitForConversion(task, p, cToken);
-            FormMain.DebugInfo($"[MediaToolkit] Decode to WAV completed. result={result}, output={outWav}");
-            return result;
-        }
-
-        private static string BuildUniqueWavPath(string tempDir, string inPath)
-        {
-            // 例: song_8A1F2C3D_atw.wav のようにする（suffix は既存踏襲）
-            string baseName = Path.GetFileNameWithoutExtension(inPath);
-
-            // フルパスでハッシュ化（同名でもディレクトリが違えば別になる）
-            byte[] bytes = SHA1.HashData(Encoding.UTF8.GetBytes(inPath));
-            string h = Convert.ToHexString(bytes).Substring(0, 8); // 8桁で十分
-
-            return Path.Combine(tempDir, $"{baseName}_{h}{Utils.ATWSuffix()}.wav");
-        }
-
-        /*private static bool ConvertAudioToWave(
-    IProgress<int> p,
-    CancellationToken cToken,
-    string ffmpegPath,
-    AudioSampleRate sampleRate,
-    int length)
-        {
-            string tempDir = TempDirectory;
-
-            // 最初の進捗通知（元のコードの p.Report(...) 相当）
-            if (Directory.Exists(tempDir))
-            {
-                p.Report(Directory.GetFiles(tempDir, "*").Length);
-            }
-
-            if (length == 1)
-            {
-                FileInfo fi = new(Generic.SavePath);
-
-                var source = new MediaFile { Filename = Generic.OpenFilePaths[0] };
-                var output = new MediaFile
-                {
-                    Filename = Path.Combine(tempDir, fi.Name)
-                };
-
-                var co = new ConversionOptions
-                {
-                    AudioSampleRate = sampleRate,
-                };
-
-                using var engine = new Engine(ffmpegPath);
-                var task = MTK_ConvertAsync(engine, source, output, co);
-
-                return WaitForConversion(task, p, cToken);
-            }
-            else
-            {
-                foreach (var file in Generic.OpenFilePaths)
-                {
-                    FileInfo fi = new(file);
-
-                    var source = new MediaFile { Filename = file };
-                    var output = new MediaFile
-                    {
-                        Filename = Path.Combine(
-                            tempDir,
-                            fi.Name.Replace(fi.Extension, "") + Utils.ATWSuffix() + ".wav")
-                    };
-
-                    var co = new ConversionOptions
-                    {
-                        AudioSampleRate = sampleRate,
-                    };
-
-                    using var engine = new Engine(ffmpegPath);
-                    var task = MTK_ConvertAsync(engine, source, output, co);
-
-                    if (!WaitForConversion(task, p, cToken))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-        }*/
-
-        private static bool AudioConverter_WTA_DoWork(IProgress<int> p, CancellationToken cToken)
-        {
-            int length = Generic.OpenFilePaths.Length;
-            string ffpath = Path.Combine(Directory.GetCurrentDirectory(), "res", "ffmpeg.exe");
-            FormMain.DebugInfo($"[WTA] Dispatch. files={length}, format={Generic.WTAFmt}, ffmpeg={ffpath}");
-
-            return ConvertWaveToAudio(p, cToken, ffpath, length);
-        }
-
-        /// <summary>
-        /// Wave → Audio（WTA）の変換処理を共通化したメソッド。
-        /// 単一／複数ファイルを処理し、_temp 配下に出力します。
-        /// </summary>
-        private static bool ConvertWaveToAudio(
-            IProgress<int> p,
-            CancellationToken cToken,
-            string ffmpegPath,
-            int length)
-        {
-            string tempDir = TempDirectory;
-            FormMain.DebugInfo($"[WTA] ConvertWaveToAudio started. files={length}, format={Generic.WTAFmt}");
-
-            // 最初の進捗通知
-            ReportTempFileCount(p, tempDir);
-
-            if (length == 1)
-            {
-                FileInfo fi = new(Generic.SavePath);
-
-                var source = new MediaFile { Filename = Generic.OpenFilePaths[0] };
-                var output = new MediaFile
-                {
-                    // もともとの実装と同じ: _temp\SavePathのファイル名
-                    Filename = Path.Combine(tempDir, fi.Name)
-                };
-
-                var co = new ConversionOptions
-                {
-                    AudioSampleRate = AudioSampleRate.Hz44100,
-                };
-
-                using var engine = new Engine(ffmpegPath);
-                FormMain.DebugInfo($"[WTA] File started. index=1/1, input={source.Filename}, output={output.Filename}");
-                var task = MTK_ConvertAsync(engine, source, output, co);
-
-                bool result = WaitForConversion(task, p, cToken);
-                FormMain.DebugInfo($"[WTA] File completed. index=1/1, result={result}, output={output.Filename}");
-                return result;
-            }
-            else
-            {
-                for (int i = 0; i < Generic.OpenFilePaths.Length; i++)
-                {
-                    var file = Generic.OpenFilePaths[i];
-                    FileInfo fi = new(file);
-
-                    var source = new MediaFile { Filename = file };
-                    var output = new MediaFile
-                    {
-                        // 元の: _temp\<元のファイル名> + Generic.WTAFmt
-                        Filename = Path.Combine(
-                            tempDir,
-                            fi.Name.Replace(fi.Extension, "") + Generic.WTAFmt)
-                    };
-
-                    var co = new ConversionOptions
-                    {
-                        AudioSampleRate = AudioSampleRate.Hz44100,
-                    };
-
-                    using var engine = new Engine(ffmpegPath);
-                    FormMain.DebugInfo($"[WTA] File started. index={i + 1}/{Generic.OpenFilePaths.Length}, input={source.Filename}, output={output.Filename}");
-                    var task = MTK_ConvertAsync(engine, source, output, co);
-
-                    if (!WaitForConversion(task, p, cToken))
-                    {
-                        return false;
-                    }
-                    FormMain.DebugInfo($"[WTA] File completed. index={i + 1}/{Generic.OpenFilePaths.Length}, output={output.Filename}");
-                }
-
-                FormMain.DebugInfo($"[WTA] ConvertWaveToAudio completed. files={Generic.OpenFilePaths.Length}");
-                return true;
-            }
+            FormMain.DebugInfo($"[NAudio] Decode to WAV started. input={inFile}, output={outWav}, sampleRate={targetSampleRate?.ToString() ?? "source"}");
+            ManagedAudioConverter.DecodeToWave(inFile, outWav, targetSampleRate, cToken);
+            ReportTempFileCount(p, TempDirectory);
+            FormMain.DebugInfo($"[NAudio] Decode to WAV completed. output={outWav}");
+            return true;
         }
 
         private bool Download_DoWork(IProgress<int> p, CancellationToken cToken)
         {
             // タイトルを「ダウンロード中」に
-            Invoke(new Action(() => Text = Localization.FormDownloadingCaption));
+            Dispatcher.Invoke(new Action(() => Title = Localization.FormDownloadingCaption));
 
             try
             {
@@ -3699,9 +3241,9 @@ namespace ATRACTool_Reloaded
                 }
 
                 // ダウンロード完了後は「処理中」表示に戻す
-                Invoke(new Action(() => Text = Localization.ProcessingCaption));
-                Invoke(new Action(() => label_Status.Text = Localization.ProcessingCaption));
-                Invoke(new Action(() => button_Abort.Enabled = false));
+                Dispatcher.Invoke(new Action(() => Title = Localization.ProcessingCaption));
+                Dispatcher.Invoke(new Action(() => label_Status.Text = Localization.ProcessingCaption));
+                Dispatcher.Invoke(new Action(() => button_Abort.IsEnabled = false));
 
                 FormMain.DebugInfo($"[Update] Download completed. target={targetPath}");
                 return true;
@@ -3716,7 +3258,7 @@ namespace ATRACTool_Reloaded
             {
                 FormMain.DebugError($"[Update] Download failed. error={ex}");
                 // 通信エラーなど
-                Invoke(new Action(() =>
+                Dispatcher.Invoke(new Action(() =>
                 {
                     MessageBox.Show(
                         this,
@@ -3730,10 +3272,10 @@ namespace ATRACTool_Reloaded
         }
 
         private static async Task DownloadFileWithProgressAsync(
-    Uri uri,
-    string destinationPath,
-    IProgress<int> progress,
-    CancellationToken cancellationToken)
+            Uri uri,
+            string destinationPath,
+            IProgress<int> progress,
+            CancellationToken cancellationToken)
         {
             using var httpClient = new HttpClient();
             FormMain.DebugInfo($"[Download] HTTP request started. uri={uri}");
@@ -3756,114 +3298,64 @@ namespace ATRACTool_Reloaded
                 FormMain.DebugInfo($"[Download] Created destination directory. path={directory}");
             }
 
-            await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var fileStream = new FileStream(
-                destinationPath,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 8192,
-                useAsync: true);
-
-            var buffer = new byte[8192];
-            long totalRead = 0;
-            int read;
-
+            string partialPath = destinationPath + ".download-" + Guid.NewGuid().ToString("N") + ".tmp";
             Generic.IsDownloading = true;
-
             try
             {
-                while ((read = await contentStream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+                long totalRead = 0;
+                await using (Stream contentStream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var fileStream = new FileStream(
+                    partialPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    bufferSize: 81920,
+                    useAsync: true))
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                    totalRead += read;
-
-                    if (totalBytes.HasValue && totalBytes.Value > 0)
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
+                    try
                     {
-                        int percent = (int)(totalRead * 100L / totalBytes.Value);
-                        if (percent > 100) percent = 100;
+                        int read;
+                        while ((read = await contentStream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+                        {
+                            await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                            totalRead += read;
 
-                        // 既存の Generic.* をそのまま再利用
-                        Generic.DownloadProgress = percent;
-                        Generic.DownloadedStatus = string.Format(
-                            Localization.DownloadingCaption,
-                            percent,
-                            totalBytes.Value / 1024,
-                            totalRead / 1024);
+                            if (totalBytes.HasValue && totalBytes.Value > 0)
+                            {
+                                int percent = (int)Math.Min(100d, totalRead * 100d / totalBytes.Value);
+                                Generic.DownloadProgress = percent;
+                                Generic.DownloadedStatus = string.Format(
+                                    Localization.DownloadingCaption,
+                                    percent,
+                                    totalBytes.Value / 1024,
+                                    totalRead / 1024);
+                                progress.Report(percent);
+                            }
+                        }
 
-                        progress.Report(percent);
+                        await fileStream.FlushAsync(cancellationToken);
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
                     }
                 }
+
+                if (totalRead == 0 || (totalBytes.HasValue && totalRead != totalBytes.Value))
+                {
+                    throw new InvalidDataException(
+                        $"Downloaded file size is invalid. expected={(totalBytes.HasValue ? totalBytes.Value.ToString() : "unknown")}, actual={totalRead}");
+                }
+
+                File.Move(partialPath, destinationPath, overwrite: true);
                 FormMain.DebugInfo($"[Download] File write completed. path={destinationPath}, bytes={totalRead}");
             }
             finally
             {
                 Generic.IsDownloading = false;
+                TryDeleteFile(partialPath);
             }
-        }
-
-        private void UpdateProgress(int p)
-        {
-            switch (Generic.ProcessFlag)
-            {
-                case Constants.ProcessType.Update: // Update Program (Download)
-                    progressBar_MainProgress.Maximum = 100;
-                    if (p < progressBar_MainProgress.Minimum) p = progressBar_MainProgress.Minimum;
-                    if (p > progressBar_MainProgress.Maximum) p = progressBar_MainProgress.Maximum;
-                    progressBar_MainProgress.Value = p;
-
-                    // DownloadedStatus は DownloadFileWithProgressAsync で更新
-                    label_Status.Text = Generic.DownloadedStatus;
-                    break;
-                default:
-                    int total = progressBar_MainProgress.Maximum;
-                    if (total < 1)
-                    {
-                        int openFileCount = Generic.OpenFilePaths?.Length ?? 0;
-                        total = Math.Max(Math.Max(Generic.ProgressMax, openFileCount), p);
-                        if (total < 1)
-                            total = 1;
-
-                        progressBar_MainProgress.Maximum = total;
-                    }
-
-                    if (p < progressBar_MainProgress.Minimum) p = progressBar_MainProgress.Minimum;
-                    if (p > progressBar_MainProgress.Maximum) p = progressBar_MainProgress.Maximum;
-
-                    progressBar_MainProgress.Value = p;
-                    label_Status.Text = string.Format(Localization.StatusCaption, p, total);
-                    break;
-            }
-        }
-
-        private void Button_Abort_Click(object sender, EventArgs e)
-        {
-            if (Generic.cts != null)
-            {
-                // ダウンロード中は確認ダイアログを出す
-                if (Generic.ProcessFlag == Constants.ProcessType.Update)
-                {
-                    DialogResult dr = MessageBox.Show(
-                        Localization.DownloadAbortConfirmCaption,
-                        Localization.MSGBoxConfirmCaption,
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning);
-
-                    if (dr != DialogResult.Yes)
-                    {
-                        return;
-                    }
-                }
-
-                Generic.cts.Cancel();
-                button_Abort.Enabled = false;
-                label_Status.Text = Localization.CancelledCaption;
-            }
-        }
-
-        private static async Task MTK_ConvertAsync(Engine engine, MediaFile source, MediaFile dest, ConversionOptions co)
-        {
-            await Task.Run(() => engine.Convert(source, dest, co));
         }
 
         private static string BuildWalkmanParamForFile(string baseTemplate, string inputFileForTags)
@@ -3932,17 +3424,5 @@ namespace ATRACTool_Reloaded
             return $"{param} {key} \"{escaped}\"";
         }
 
-        private void Timer_interval_Tick(object sender, EventArgs e)
-        {
-            timer_interval.Enabled = false;
-            DialogResult = Generic.Result ? DialogResult.OK : DialogResult.Cancel;
-            Close();
-        }
-
-        private void FormProgress_FormClosed(object sender, FormClosedEventArgs e)
-        {
-            Generic.ProcessFlag = Constants.ProcessType.None;
-            FormMain.DebugInfo("[FormProgress] Closed.");
-        }
     }
 }

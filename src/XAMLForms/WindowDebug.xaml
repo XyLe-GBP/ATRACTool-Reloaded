@@ -40,7 +40,7 @@
                                 </ComboBox>
                             </StackPanel>
                             <Border Grid.Row="1" BorderThickness="1" Padding="6" Margin="0,0,0,0">
-                                <RichTextBox x:Name="richText_Message" IsReadOnly="True" IsDocumentEnabled="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="#00E5E5E5" Margin="-2,-7,-2,-7"/>
+                                <RichTextBox x:Name="richText_Message" IsReadOnly="True" IsUndoEnabled="False" IsDocumentEnabled="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="#00E5E5E5" Margin="-2,-7,-2,-7"><FlowDocument/></RichTextBox>
                             </Border>
                         </Grid>
                     </GroupBox>

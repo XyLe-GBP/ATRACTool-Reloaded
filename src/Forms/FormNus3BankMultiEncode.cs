@@ -17,7 +17,7 @@ namespace ATRACTool_Reloaded
         private readonly Button buttonMoveDown;
         private readonly Button buttonOk;
         private readonly Dictionary<Nus3BankEncodeStreamSetting, (int? LoopStart, int? LoopEnd)> originalLoopValues = [];
-        private readonly Dictionary<Nus3BankEncodeStreamSetting, long> totalSamplesByStream = [];
+        private readonly Dictionary<Nus3BankEncodeStreamSetting, WaveInfo> waveInfoByStream = [];
         private readonly Dictionary<int, int> samplingRateByCodec = [];
         private bool updatingSelection;
         private int activeCodecIndex = -1;
@@ -299,17 +299,20 @@ namespace ATRACTool_Reloaded
             for (int i = 0; i < streams.Count; i++)
             {
                 var source = streams[i];
+                (int? loopStart, int? loopEnd) = NormalizeIncomingLoopValues(
+                    source.LoopStart,
+                    source.LoopEnd);
                 var setting = new Nus3BankEncodeStreamSetting
                 {
                     SourceIndex = source.SourceIndex,
                     StreamName = source.StreamName,
-                    LoopStart = source.LoopStart,
-                    LoopEnd = source.LoopEnd,
+                    LoopStart = loopStart,
+                    LoopEnd = loopEnd,
                 };
-                originalLoopValues[setting] = (source.LoopStart, source.LoopEnd);
-                long? totalSamples = ResolveTotalSamples(setting.SourceIndex);
-                if (totalSamples.HasValue)
-                    totalSamplesByStream[setting] = totalSamples.Value;
+                originalLoopValues[setting] = (loopStart, loopEnd);
+                WaveInfo? waveInfo = ResolveWaveInfo(setting.SourceIndex);
+                if (waveInfo.HasValue)
+                    waveInfoByStream[setting] = waveInfo.Value;
 
                 var item = new ListViewItem((i + 1).ToString())
                 {
@@ -380,15 +383,22 @@ namespace ATRACTool_Reloaded
                 if (!long.TryParse(loopText, out long sampleValue))
                 {
                     FormMain.DebugWarn($"[FormNus3BankMultiEncode] Invalid loop value. field={fieldName}, value={loopText}");
-                    WarnAndResetLoopValue(item, setting, fieldName);
+                    WarnAndResetLoopValue(item, setting, fieldName, reason: $"{fieldName} must be a non-negative integer.");
                     return;
                 }
 
-                if (totalSamplesByStream.TryGetValue(setting, out long totalSamples) &&
-                    sampleValue > totalSamples)
+                if (sampleValue < 0)
                 {
-                    FormMain.DebugWarn($"[FormNus3BankMultiEncode] Loop value exceeds total samples. field={fieldName}, value={sampleValue}, totalSamples={totalSamples}");
-                    WarnAndResetLoopValue(item, setting, fieldName, totalSamples);
+                    FormMain.DebugWarn($"[FormNus3BankMultiEncode] Negative loop value rejected. field={fieldName}, value={sampleValue}");
+                    WarnAndResetLoopValue(item, setting, fieldName, reason: $"{fieldName} must be greater than or equal to zero.");
+                    return;
+                }
+
+                if (waveInfoByStream.TryGetValue(setting, out WaveInfo waveInfo) &&
+                    sampleValue >= waveInfo.TotalSamples)
+                {
+                    FormMain.DebugWarn($"[FormNus3BankMultiEncode] Loop value exceeds total samples. field={fieldName}, value={sampleValue}, totalSamples={waveInfo.TotalSamples}");
+                    WarnAndResetLoopValue(item, setting, fieldName, waveInfo.TotalSamples);
                     return;
                 }
 
@@ -414,10 +424,13 @@ namespace ATRACTool_Reloaded
             ListViewItem item,
             Nus3BankEncodeStreamSetting setting,
             string fieldName,
-            long? totalSamples = null)
+            long? totalSamples = null,
+            string? reason = null)
         {
-            string message = totalSamples.HasValue
-                ? $"Incorrect loop value.\r\n{fieldName} cannot be greater than total samples ({totalSamples.Value})."
+            string message = !string.IsNullOrWhiteSpace(reason)
+                ? "Incorrect loop value.\r\n" + reason
+                : totalSamples.HasValue
+                ? $"Incorrect loop value.\r\n{fieldName} must be less than total samples ({totalSamples.Value})."
                 : $"Incorrect loop value.\r\n{fieldName} is too large.";
 
             MessageBox.Show(
@@ -511,38 +524,72 @@ namespace ATRACTool_Reloaded
 
         private void ButtonCancel_Click(object? sender, EventArgs e)
         {
-            WarnAndResetInvalidLoopValues();
+            RestoreOriginalLoopValues();
 
             FormMain.DebugWarn("[FormNus3BankMultiEncode] Cancelled.");
             DialogResult = DialogResult.Cancel;
             Close();
         }
 
+        private void RestoreOriginalLoopValues()
+        {
+            foreach (ListViewItem item in listViewStreams.Items)
+            {
+                if (item.Tag is Nus3BankEncodeStreamSetting setting)
+                    ResetLoopValues(item, setting);
+            }
+        }
+
         private bool WarnAndResetInvalidLoopValues()
         {
             ListViewItem? firstInvalidItem = null;
+            string firstError = string.Empty;
 
             foreach (ListViewItem item in listViewStreams.Items)
             {
-                if (item.Tag is not Nus3BankEncodeStreamSetting setting ||
-                    !setting.LoopStart.HasValue ||
-                    !setting.LoopEnd.HasValue ||
-                    setting.LoopStart.Value <= setting.LoopEnd.Value)
-                {
+                if (item.Tag is not Nus3BankEncodeStreamSetting setting)
                     continue;
+
+                bool hasStart = setting.LoopStart.HasValue;
+                bool hasEnd = setting.LoopEnd.HasValue;
+                if (!hasStart && !hasEnd)
+                    continue;
+
+                string error;
+                if (!hasStart || !hasEnd)
+                {
+                    error = "LoopStart and LoopEnd must both be set, or both be empty.";
+                }
+                else if (!waveInfoByStream.TryGetValue(setting, out WaveInfo waveInfo))
+                {
+                    error = setting.LoopEnd!.Value > setting.LoopStart!.Value
+                        ? string.Empty
+                        : "LoopEnd must be greater than LoopStart.";
+                }
+                else
+                {
+                    error = ValidateLoopForSelectedEncoder(
+                        setting.LoopStart!.Value,
+                        setting.LoopEnd!.Value,
+                        waveInfo);
                 }
 
+                if (string.IsNullOrEmpty(error))
+                    continue;
+
                 firstInvalidItem ??= item;
+                if (string.IsNullOrEmpty(firstError))
+                    firstError = error;
                 ResetLoopValues(item, setting);
             }
 
             if (firstInvalidItem is null)
                 return false;
 
-            FormMain.DebugWarn("[FormNus3BankMultiEncode] Invalid loop range detected.");
+            FormMain.DebugWarn($"[FormNus3BankMultiEncode] Invalid loop range detected. error={firstError}");
             MessageBox.Show(
                 this,
-                "Incorrect loop value.\r\nLoopStart cannot be greater than LoopEnd.",
+                "Incorrect loop value.\r\n" + firstError,
                 Localizable.Localization.MSGBoxErrorCaption,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
@@ -553,6 +600,71 @@ namespace ATRACTool_Reloaded
             firstInvalidItem.EnsureVisible();
             UpdateEditControls();
             return true;
+        }
+
+        private string ValidateLoopForSelectedEncoder(int loopStart, int loopEnd, WaveInfo waveInfo)
+        {
+            long validationStart = loopStart;
+            long validationEnd = loopEnd;
+            long validationTotal = waveInfo.TotalSamples;
+            int inputSampleRate = waveInfo.SampleRate;
+            int targetSampleRate = SelectedSamplingRate;
+            AtracLoopEncoder encoder;
+
+            if (SelectedAtracFlag == 0)
+            {
+                encoder = AtracLoopEncoder.Atrac3;
+                ScaleForTargetRate(
+                    ref validationStart,
+                    ref validationEnd,
+                    ref validationTotal,
+                    inputSampleRate,
+                    targetSampleRate);
+                inputSampleRate = targetSampleRate;
+            }
+            else
+            {
+                encoder = Utils.GetInt(
+                    "ATRAC9_Console",
+                    (int)Constants.ATRAC9ConsoleType.PSV) == (int)Constants.ATRAC9ConsoleType.PS4
+                    ? AtracLoopEncoder.Atrac9Ps4
+                    : AtracLoopEncoder.Atrac9Psv;
+
+                if (targetSampleRate is 12000 or 24000 && inputSampleRate != targetSampleRate)
+                {
+                    ScaleForTargetRate(
+                        ref validationStart,
+                        ref validationEnd,
+                        ref validationTotal,
+                        inputSampleRate,
+                        targetSampleRate);
+                    inputSampleRate = targetSampleRate;
+                }
+            }
+
+            AtracLoopValidationResult validation = AtracLoopConstraints.Validate(
+                encoder,
+                validationStart,
+                validationEnd,
+                validationTotal,
+                inputSampleRate,
+                targetSampleRate);
+            return validation.ErrorMessage;
+        }
+
+        private static void ScaleForTargetRate(
+            ref long loopStart,
+            ref long loopEnd,
+            ref long totalSamples,
+            int sourceSampleRate,
+            int targetSampleRate)
+        {
+            if (sourceSampleRate == targetSampleRate)
+                return;
+
+            loopStart = AtracLoopConstraints.ScaleSample(loopStart, sourceSampleRate, targetSampleRate);
+            loopEnd = AtracLoopConstraints.ScaleSample(loopEnd, sourceSampleRate, targetSampleRate);
+            totalSamples = AtracLoopConstraints.ScaleSample(totalSamples, sourceSampleRate, targetSampleRate);
         }
 
         private void UpdateEditControls()
@@ -614,30 +726,49 @@ namespace ATRACTool_Reloaded
             return value.HasValue ? value.Value.ToString() : "-";
         }
 
-        private static long? ResolveTotalSamples(int sourceIndex)
+        private static (int? Start, int? End) NormalizeIncomingLoopValues(int? loopStart, int? loopEnd)
+        {
+            // Older state stores an unset loop as 0/0. It must not be passed to
+            // at3tool/at9tool as an explicitly configured loop range.
+            if (loopStart == 0 && loopEnd == 0)
+                return (null, null);
+
+            return (loopStart, loopEnd);
+        }
+
+        private static WaveInfo? ResolveWaveInfo(int sourceIndex)
         {
             if (sourceIndex >= 0 && sourceIndex < Generic.InputJobs.Count)
             {
                 InputJob job = Generic.InputJobs[sourceIndex];
-                long? totalSamples = TryReadWaveTotalSamples(job.WorkPath);
-                if (totalSamples.HasValue)
-                    return totalSamples;
-
+                string tempDirectory = Path.Combine(Directory.GetCurrentDirectory(), "_temp");
+                string previewAta = Utils.MakeTempUniquePath(tempDirectory, job.OriginPath, sourceIndex, ".ata");
+                string previewWave = Utils.MakeTempUniquePath(tempDirectory, job.OriginPath, sourceIndex, ".wav");
+                var candidates = new List<string> { previewAta, previewWave };
                 if (Generic.pATRACOpenFilePaths is not null &&
                     sourceIndex < Generic.pATRACOpenFilePaths.Length)
                 {
-                    totalSamples = TryReadWaveTotalSamples(Generic.pATRACOpenFilePaths[sourceIndex]);
-                    if (totalSamples.HasValue)
-                        return totalSamples;
+                    candidates.Add(Generic.pATRACOpenFilePaths[sourceIndex]);
                 }
 
-                return TryReadWaveTotalSamples(job.OriginPath);
+                candidates.Add(job.WorkPath);
+                candidates.Add(job.OriginPath);
+
+                foreach (string path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    WaveInfo? waveInfo = TryReadWaveInfo(path);
+                    if (waveInfo.HasValue)
+                    {
+                        FormMain.DebugInfo($"[FormNus3BankMultiEncode] WAV sample count resolved. sourceIndex={sourceIndex}, samples={waveInfo.Value.TotalSamples}, sampleRate={waveInfo.Value.SampleRate}, path={path}");
+                        return waveInfo;
+                    }
+                }
             }
 
             return null;
         }
 
-        private static long? TryReadWaveTotalSamples(string path)
+        private static WaveInfo? TryReadWaveInfo(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 return null;
@@ -646,13 +777,35 @@ namespace ATRACTool_Reloaded
             {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new NAudio.Wave.WaveFileReader(stream);
-                return reader.SampleCount;
+                if (!IsLinearPcmWaveFormat(reader.WaveFormat))
+                {
+                    FormMain.DebugInfo($"[FormNus3BankMultiEncode] Compressed WAVE skipped for sample validation. encoding={reader.WaveFormat.Encoding}, path={path}");
+                    return null;
+                }
+
+                return new WaveInfo(reader.SampleCount, reader.WaveFormat.SampleRate);
             }
             catch
             {
                 FormMain.DebugWarn($"[FormNus3BankMultiEncode] Failed to read WAV samples. path={path}");
                 return null;
             }
+        }
+
+        private static bool IsLinearPcmWaveFormat(NAudio.Wave.WaveFormat waveFormat)
+        {
+            if (waveFormat.Encoding is NAudio.Wave.WaveFormatEncoding.Pcm or NAudio.Wave.WaveFormatEncoding.IeeeFloat)
+                return true;
+
+            if (waveFormat.Encoding != NAudio.Wave.WaveFormatEncoding.Extensible ||
+                waveFormat is not NAudio.Wave.WaveFormatExtensible extensible)
+            {
+                return false;
+            }
+
+            Guid pcmSubFormat = new("00000001-0000-0010-8000-00aa00389b71");
+            Guid floatSubFormat = new("00000003-0000-0010-8000-00aa00389b71");
+            return extensible.SubFormat == pcmSubFormat || extensible.SubFormat == floatSubFormat;
         }
 
         private static string ResolveSourcePath(int sourceIndex)
@@ -675,5 +828,7 @@ namespace ATRACTool_Reloaded
                 return $"{Value} Hz";
             }
         }
+
+        private readonly record struct WaveInfo(long TotalSamples, int SampleRate);
     }
 }

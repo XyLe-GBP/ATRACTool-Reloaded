@@ -26,6 +26,12 @@ namespace ATRACTool_Reloaded
                 return;
             }
 
+            if (startSamples is < 0 or > int.MaxValue)
+            {
+                FormMain.DebugWarn($"[LoopPoint] Update start skipped: value out of range. samples={startSamples}");
+                return;
+            }
+
             var main = FormMain.FormMainInstance;
             bool indexedLoopState = UsesIndexedLoopState();
             FormMain.DebugInfo($"[LoopPoint] Update start. samples={startSamples}, buttonIndex={buttonIndex}, indexed={indexedLoopState}");
@@ -35,22 +41,19 @@ namespace ATRACTool_Reloaded
 
             if (indexedLoopState)
             {
-                int idx = (int)buttonIndex - 1;
-                if (idx < 0 || idx >= Generic.MultipleLoopStarts.Length)
-                {
-                    FormMain.DebugWarn($"[LoopPoint] Update start skipped: index out of range. index={idx}, length={Generic.MultipleLoopStarts.Length}");
-                    return;
-                }
+                int idx = GetRequestedIndex(buttonIndex);
+                EnsureLoopArraysForIndex(idx);
 
                 Generic.MultipleLoopStarts[idx] = (int)startSamples;
                 Generic.MultipleFilesLoopOKFlags[idx] =
-                    Generic.MultipleLoopEnds[idx] != 0;
+                    Generic.MultipleLoopEnds[idx] > Generic.MultipleLoopStarts[idx];
                 SyncAtracMetadataBuffer(idx);
             }
             else
             {
+                EnsureLoopArraysForIndex(0);
                 Generic.MultipleLoopStarts[0] = (int)startSamples;
-                if (Generic.MultipleLoopEnds[0] != 0)
+                if (Generic.MultipleLoopEnds[0] > Generic.MultipleLoopStarts[0])
                 {
                     Generic.MultipleFilesLoopOKFlags[0] = true;
                     Generic.LoopStartNG = false;
@@ -62,11 +65,11 @@ namespace ATRACTool_Reloaded
                     Generic.LoopStartNG = string.IsNullOrWhiteSpace(main.textBox_LoopStart.Text);
                 }
 
-                Debug.WriteLine("MultipleFilesLoopOKFlags[]: " + string.Join(", ", Generic.MultipleFilesLoopOKFlags));
                 Debug.WriteLine("[Flag] LoopStartNG: " + Generic.LoopStartNG);
-                FormMain.DebugInfo($"[LoopPoint] Flags updated. ok={string.Join(", ", Generic.MultipleFilesLoopOKFlags)}, loopStartNG={Generic.LoopStartNG}");
+                FormMain.DebugInfo($"[LoopPoint] Flags updated. index=0, ok={Generic.MultipleFilesLoopOKFlags[0]}, loopStartNG={Generic.LoopStartNG}");
             }
-            FormMain.DebugInfo($"[LoopPoint] Start updated. starts={string.Join(", ", Generic.MultipleLoopStarts)}, ok={string.Join(", ", Generic.MultipleFilesLoopOKFlags)}");
+            int updatedIndex = indexedLoopState ? GetRequestedIndex(buttonIndex) : 0;
+            FormMain.DebugInfo($"[LoopPoint] Start updated. index={updatedIndex}, start={Generic.MultipleLoopStarts[updatedIndex]}, ok={Generic.MultipleFilesLoopOKFlags[updatedIndex]}");
         }
 
         /// <summary>
@@ -81,6 +84,12 @@ namespace ATRACTool_Reloaded
                 return;
             }
 
+            if (endSamples is < 0 or > int.MaxValue)
+            {
+                FormMain.DebugWarn($"[LoopPoint] Update end skipped: value out of range. samples={endSamples}");
+                return;
+            }
+
             var main = FormMain.FormMainInstance;
             bool indexedLoopState = UsesIndexedLoopState();
             FormMain.DebugInfo($"[LoopPoint] Update end. samples={endSamples}, buttonIndex={buttonIndex}, indexed={indexedLoopState}");
@@ -90,22 +99,19 @@ namespace ATRACTool_Reloaded
 
             if (indexedLoopState)
             {
-                int idx = (int)buttonIndex - 1;
-                if (idx < 0 || idx >= Generic.MultipleLoopEnds.Length)
-                {
-                    FormMain.DebugWarn($"[LoopPoint] Update end skipped: index out of range. index={idx}, length={Generic.MultipleLoopEnds.Length}");
-                    return;
-                }
+                int idx = GetRequestedIndex(buttonIndex);
+                EnsureLoopArraysForIndex(idx);
 
                 Generic.MultipleLoopEnds[idx] = (int)endSamples;
                 Generic.MultipleFilesLoopOKFlags[idx] =
-                    Generic.MultipleLoopStarts[idx] != 0;
+                    Generic.MultipleLoopEnds[idx] > Generic.MultipleLoopStarts[idx];
                 SyncAtracMetadataBuffer(idx);
             }
             else
             {
+                EnsureLoopArraysForIndex(0);
                 Generic.MultipleLoopEnds[0] = (int)endSamples;
-                if (Generic.MultipleLoopStarts[0] != 0)
+                if (Generic.MultipleLoopEnds[0] > Generic.MultipleLoopStarts[0])
                 {
                     Generic.MultipleFilesLoopOKFlags[0] = true;
                     Generic.LoopEndNG = false;
@@ -116,11 +122,11 @@ namespace ATRACTool_Reloaded
                     Generic.LoopEndNG = string.IsNullOrWhiteSpace(main.textBox_LoopEnd.Text);
                 }
 
-                Debug.WriteLine("MultipleFilesLoopOKFlags[]: " + string.Join(", ", Generic.MultipleFilesLoopOKFlags));
                 Debug.WriteLine("[Flag] LoopEndNG: " + Generic.LoopEndNG);
-                FormMain.DebugInfo($"[LoopPoint] Flags updated. ok={string.Join(", ", Generic.MultipleFilesLoopOKFlags)}, loopEndNG={Generic.LoopEndNG}");
+                FormMain.DebugInfo($"[LoopPoint] Flags updated. index=0, ok={Generic.MultipleFilesLoopOKFlags[0]}, loopEndNG={Generic.LoopEndNG}");
             }
-            FormMain.DebugInfo($"[LoopPoint] End updated. ends={string.Join(", ", Generic.MultipleLoopEnds)}, ok={string.Join(", ", Generic.MultipleFilesLoopOKFlags)}");
+            int updatedIndex = indexedLoopState ? GetRequestedIndex(buttonIndex) : 0;
+            FormMain.DebugInfo($"[LoopPoint] End updated. index={updatedIndex}, end={Generic.MultipleLoopEnds[updatedIndex]}, ok={Generic.MultipleFilesLoopOKFlags[updatedIndex]}");
         }
 
         public static void UpdateLoopPointsBySourceIndex(int sourceIndex, int? startSamples, int? endSamples)
@@ -215,22 +221,22 @@ namespace ATRACTool_Reloaded
             main.label_ESample.Enabled = true;
         }
 
-        private static int GetIndex(uint buttonIndex)
+        private static int GetRequestedIndex(uint buttonIndex)
         {
-            if (Generic.MultipleLoopStarts is null || Generic.MultipleLoopStarts.Length == 0)
-                return 0;
+            return UsesIndexedLoopState() && buttonIndex > 0
+                ? checked((int)buttonIndex - 1)
+                : 0;
+        }
 
-            if (UsesIndexedLoopState())
-            {
-                var idx = (int)buttonIndex - 1;
-                if (idx < 0) idx = 0;
-                if (idx >= Generic.MultipleLoopStarts.Length)
-                    idx = Generic.MultipleLoopStarts.Length - 1;
-                return idx;
-            }
-
-            // 単一ファイル時は常に 0 番目を使う
-            return 0;
+        private static bool TryGetExistingIndex(uint buttonIndex, out int index)
+        {
+            index = GetRequestedIndex(buttonIndex);
+            int availableLength = Math.Min(
+                Generic.MultipleLoopStarts?.Length ?? 0,
+                Math.Min(
+                    Generic.MultipleLoopEnds?.Length ?? 0,
+                    Generic.MultipleFilesLoopOKFlags?.Length ?? 0));
+            return index >= 0 && index < availableLength;
         }
 
         private static bool UsesIndexedLoopState()
@@ -252,11 +258,12 @@ namespace ATRACTool_Reloaded
                 return (0, 0, false);
             }
 
-            int idx = GetIndex(buttonIndex);
+            if (!TryGetExistingIndex(buttonIndex, out int idx))
+                return (0, 0, false);
 
             int start = Generic.MultipleLoopStarts[idx];
             int end = Generic.MultipleLoopEnds[idx];
-            bool ok = Generic.MultipleFilesLoopOKFlags[idx];
+            bool ok = Generic.MultipleFilesLoopOKFlags[idx] && start >= 0 && end > start;
 
             return (start, end, ok);
         }
@@ -266,7 +273,8 @@ namespace ATRACTool_Reloaded
         /// </summary>
         public static void ResetLoop(uint buttonIndex)
         {
-            int idx = GetIndex(buttonIndex);
+            int idx = GetRequestedIndex(buttonIndex);
+            EnsureLoopArraysForIndex(idx);
             FormMain.DebugInfo($"[LoopPoint] Reset. buttonIndex={buttonIndex}, index={idx}");
 
             Generic.MultipleLoopStarts[idx] = 0;
@@ -299,13 +307,19 @@ namespace ATRACTool_Reloaded
                 return;
 
             var main = FormMain.FormMainInstance;
-            int idx = GetIndex(buttonIndex);
+            if (!TryGetExistingIndex(buttonIndex, out int idx))
+            {
+                main.textBox_LoopStart.Text = string.Empty;
+                main.textBox_LoopEnd.Text = string.Empty;
+                return;
+            }
 
             int start = Generic.MultipleLoopStarts[idx];
             int end = Generic.MultipleLoopEnds[idx];
+            bool isLoopOk = Generic.MultipleFilesLoopOKFlags[idx] && start >= 0 && end > start;
 
-            main.textBox_LoopStart.Text = start == 0 ? string.Empty : start.ToString();
-            main.textBox_LoopEnd.Text = end == 0 ? string.Empty : end.ToString();
+            main.textBox_LoopStart.Text = isLoopOk ? start.ToString() : string.Empty;
+            main.textBox_LoopEnd.Text = isLoopOk ? end.ToString() : string.Empty;
 
             // 単一ファイル時だけ NG フラグも更新（従来仕様を維持）
             if (!UsesIndexedLoopState())
@@ -313,10 +327,9 @@ namespace ATRACTool_Reloaded
                 Generic.LoopStartNG = string.IsNullOrWhiteSpace(main.textBox_LoopStart.Text);
                 Generic.LoopEndNG = string.IsNullOrWhiteSpace(main.textBox_LoopEnd.Text);
 
-                Debug.WriteLine("MultipleFilesLoopOKFlags[]: " + string.Join(", ", Generic.MultipleFilesLoopOKFlags));
                 Debug.WriteLine("[Flag] LoopStartNG: " + Generic.LoopStartNG);
                 Debug.WriteLine("[Flag] LoopEndNG: " + Generic.LoopEndNG);
-                FormMain.DebugInfo($"[LoopPoint] Flags updated. ok={string.Join(", ", Generic.MultipleFilesLoopOKFlags)}, loopStartNG={Generic.LoopStartNG}, loopEndNG={Generic.LoopEndNG}");
+                FormMain.DebugInfo($"[LoopPoint] Flags updated. index={idx}, ok={isLoopOk}, loopStartNG={Generic.LoopStartNG}, loopEndNG={Generic.LoopEndNG}");
             }
         }
     }

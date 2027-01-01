@@ -50,7 +50,6 @@
             radioButton_ThemeDark = new RadioButton();
             checkBox_ATRACEncodeSource = new CheckBox();
             checkBox_Hidesplash = new CheckBox();
-            checkBox_DisablePreviewWarning = new CheckBox();
             button_Splashimg = new Button();
             textBox_Splashimg = new TextBox();
             checkBox_Splashimg = new CheckBox();
@@ -60,9 +59,7 @@
             checkBox_IO_SaveSourcesnest = new CheckBox();
             checkBox_ShowFolder = new CheckBox();
             tabPageLPC = new TabPage();
-            checkBox_Usepal = new CheckBox();
             checkBox_EnableATRACPlayback = new CheckBox();
-            checkBox_EnableMiniDiscPlayback = new CheckBox();
             checkBox_EnableNus3BankPlayback = new CheckBox();
             checkBox_Smoothsamples = new CheckBox();
             comboBox_LPCMultisourcePlaybackmode = new ComboBox();
@@ -76,12 +73,10 @@
             checkBox_debug = new CheckBox();
             comboBox_WASAPILatencysS = new ComboBox();
             comboBox_WASAPILatencysE = new ComboBox();
-            comboBox_PlaybackThreadCounts = new ComboBox();
             comboBox_DSBuffers = new ComboBox();
             comboBox_DSLatencys = new ComboBox();
             label_WASAPILatencyE = new Label();
             label_WASAPILatencyS = new Label();
-            label_Usingthreads = new Label();
             label_DSLatency = new Label();
             label_DSBuffers = new Label();
             checkBox_ForceConvertWaveOnly = new CheckBox();
@@ -199,7 +194,6 @@
             tabPageGeneral.Controls.Add(groupBox_Theme);
             tabPageGeneral.Controls.Add(checkBox_ATRACEncodeSource);
             tabPageGeneral.Controls.Add(checkBox_Hidesplash);
-            tabPageGeneral.Controls.Add(checkBox_DisablePreviewWarning);
             tabPageGeneral.Controls.Add(button_Splashimg);
             tabPageGeneral.Controls.Add(textBox_Splashimg);
             tabPageGeneral.Controls.Add(checkBox_Splashimg);
@@ -253,13 +247,6 @@
             checkBox_Hidesplash.Name = "checkBox_Hidesplash";
             toolTip_Description.SetToolTip(checkBox_Hidesplash, resources.GetString("checkBox_Hidesplash.ToolTip"));
             checkBox_Hidesplash.UseVisualStyleBackColor = true;
-            // 
-            // checkBox_DisablePreviewWarning
-            // 
-            resources.ApplyResources(checkBox_DisablePreviewWarning, "checkBox_DisablePreviewWarning");
-            checkBox_DisablePreviewWarning.Name = "checkBox_DisablePreviewWarning";
-            toolTip_Description.SetToolTip(checkBox_DisablePreviewWarning, resources.GetString("checkBox_DisablePreviewWarning.ToolTip"));
-            checkBox_DisablePreviewWarning.UseVisualStyleBackColor = true;
             // 
             // button_Splashimg
             // 
@@ -337,7 +324,6 @@
             tabPageLPC.Controls.Add(checkBox_Smoothsamples);
             tabPageLPC.Controls.Add(checkBox_EnableATRACPlayback);
             tabPageLPC.Controls.Add(checkBox_EnableNus3BankPlayback);
-            tabPageLPC.Controls.Add(checkBox_EnableMiniDiscPlayback);
             tabPageLPC.Controls.Add(comboBox_LPCMultisourcePlaybackmode);
             tabPageLPC.Controls.Add(label_LPC_MultiplesourcePlaybackmode);
             tabPageLPC.Controls.Add(comboBox_LPCASIODriver);
@@ -349,12 +335,6 @@
             tabPageLPC.Name = "tabPageLPC";
             tabPageLPC.UseVisualStyleBackColor = true;
             // 
-            // checkBox_Usepal
-            // 
-            resources.ApplyResources(checkBox_Usepal, "checkBox_Usepal");
-            checkBox_Usepal.Name = "checkBox_Usepal";
-            checkBox_Usepal.UseVisualStyleBackColor = true;
-            // 
             // checkBox_EnableATRACPlayback
             // 
             resources.ApplyResources(checkBox_EnableATRACPlayback, "checkBox_EnableATRACPlayback");
@@ -363,15 +343,6 @@
             checkBox_EnableATRACPlayback.Name = "checkBox_EnableATRACPlayback";
             toolTip_Description.SetToolTip(checkBox_EnableATRACPlayback, resources.GetString("checkBox_EnableATRACPlayback.ToolTip"));
             checkBox_EnableATRACPlayback.UseVisualStyleBackColor = true;
-            // 
-            // checkBox_EnableMiniDiscPlayback
-            // 
-            resources.ApplyResources(checkBox_EnableMiniDiscPlayback, "checkBox_EnableMiniDiscPlayback");
-            checkBox_EnableMiniDiscPlayback.Checked = true;
-            checkBox_EnableMiniDiscPlayback.CheckState = CheckState.Checked;
-            checkBox_EnableMiniDiscPlayback.Name = "checkBox_EnableMiniDiscPlayback";
-            toolTip_Description.SetToolTip(checkBox_EnableMiniDiscPlayback, resources.GetString("checkBox_EnableMiniDiscPlayback.ToolTip"));
-            checkBox_EnableMiniDiscPlayback.UseVisualStyleBackColor = true;
             // 
             // checkBox_EnableNus3BankPlayback
             // 
@@ -448,19 +419,16 @@
             tabPageAdvanced.Controls.Add(checkBox_debug);
             tabPageAdvanced.Controls.Add(comboBox_WASAPILatencysS);
             tabPageAdvanced.Controls.Add(comboBox_WASAPILatencysE);
-            tabPageAdvanced.Controls.Add(comboBox_PlaybackThreadCounts);
             tabPageAdvanced.Controls.Add(comboBox_DSBuffers);
             tabPageAdvanced.Controls.Add(comboBox_DSLatencys);
             tabPageAdvanced.Controls.Add(label_WASAPILatencyE);
             tabPageAdvanced.Controls.Add(label_WASAPILatencyS);
-            tabPageAdvanced.Controls.Add(label_Usingthreads);
             tabPageAdvanced.Controls.Add(label_DSLatency);
             tabPageAdvanced.Controls.Add(label_DSBuffers);
             tabPageAdvanced.Controls.Add(checkBox_ForceConvertWaveOnly);
             tabPageAdvanced.Controls.Add(comboBox_Fixconvert);
             tabPageAdvanced.Controls.Add(checkBox_Fixconvert);
             tabPageAdvanced.Controls.Add(checkBox_FasterATRAC);
-            tabPageAdvanced.Controls.Add(checkBox_Usepal);
             resources.ApplyResources(tabPageAdvanced, "tabPageAdvanced");
             tabPageAdvanced.Name = "tabPageAdvanced";
             tabPageAdvanced.UseVisualStyleBackColor = true;
@@ -489,15 +457,6 @@
             resources.ApplyResources(comboBox_WASAPILatencysE, "comboBox_WASAPILatencysE");
             comboBox_WASAPILatencysE.Name = "comboBox_WASAPILatencysE";
             toolTip_Description.SetToolTip(comboBox_WASAPILatencysE, resources.GetString("comboBox_WASAPILatencysE.ToolTip"));
-            // 
-            // comboBox_PlaybackThreadCounts
-            // 
-            comboBox_PlaybackThreadCounts.DropDownStyle = ComboBoxStyle.DropDownList;
-            comboBox_PlaybackThreadCounts.FormattingEnabled = true;
-            comboBox_PlaybackThreadCounts.Items.AddRange(new object[] { resources.GetString("comboBox_PlaybackThreadCounts.Items"), resources.GetString("comboBox_PlaybackThreadCounts.Items1"), resources.GetString("comboBox_PlaybackThreadCounts.Items2"), resources.GetString("comboBox_PlaybackThreadCounts.Items3"), resources.GetString("comboBox_PlaybackThreadCounts.Items4"), resources.GetString("comboBox_PlaybackThreadCounts.Items5"), resources.GetString("comboBox_PlaybackThreadCounts.Items6"), resources.GetString("comboBox_PlaybackThreadCounts.Items7") });
-            resources.ApplyResources(comboBox_PlaybackThreadCounts, "comboBox_PlaybackThreadCounts");
-            comboBox_PlaybackThreadCounts.Name = "comboBox_PlaybackThreadCounts";
-            toolTip_Description.SetToolTip(comboBox_PlaybackThreadCounts, resources.GetString("comboBox_PlaybackThreadCounts.ToolTip"));
             // 
             // comboBox_DSBuffers
             // 
@@ -528,12 +487,6 @@
             resources.ApplyResources(label_WASAPILatencyS, "label_WASAPILatencyS");
             label_WASAPILatencyS.Name = "label_WASAPILatencyS";
             toolTip_Description.SetToolTip(label_WASAPILatencyS, resources.GetString("label_WASAPILatencyS.ToolTip"));
-            // 
-            // label_Usingthreads
-            // 
-            resources.ApplyResources(label_Usingthreads, "label_Usingthreads");
-            label_Usingthreads.Name = "label_Usingthreads";
-            toolTip_Description.SetToolTip(label_Usingthreads, resources.GetString("label_Usingthreads.ToolTip"));
             // 
             // label_DSLatency
             // 
@@ -641,7 +594,6 @@
         private CheckBox checkBox_Fixconvert;
         private CheckBox checkBox_ForceConvertWaveOnly;
         private ToolTip toolTip_Description;
-        private CheckBox checkBox_DisablePreviewWarning;
         private TabPage tabPageLPC;
         private ComboBox comboBox_LPCplayback;
         private Label label_LPC_PlaybackMode;
@@ -653,22 +605,18 @@
         private CheckBox checkBox_Hidesplash;
         private CheckBox checkBox_Smoothsamples;
         private CheckBox checkBox_EnableATRACPlayback;
-        private CheckBox checkBox_EnableMiniDiscPlayback;
         private CheckBox checkBox_EnableNus3BankPlayback;
         private CheckBox checkBox_ATRACEncodeSource;
         private CheckBox checkBox_IO_SaveSourcesnest;
         private Label label_WASAPILatencyE;
         private Label label_WASAPILatencyS;
-        private Label label_Usingthreads;
         private Label label_DSLatency;
         private Label label_DSBuffers;
         private ComboBox comboBox_DSLatencys;
         private ComboBox comboBox_WASAPILatencysS;
         private ComboBox comboBox_WASAPILatencysE;
-        private ComboBox comboBox_PlaybackThreadCounts;
         private ComboBox comboBox_DSBuffers;
         private CheckBox checkBox_SaveDeleteHzSuffix;
-        private CheckBox checkBox_Usepal;
         private CheckBox checkBox_debug;
     }
 }

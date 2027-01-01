@@ -39,9 +39,17 @@ namespace ATRACTool_Reloaded.ModernUI
         private static readonly ConditionalWeakTable<TabPage, ModernTabPagePainter> TabPagePainters = [];
         private static readonly ConditionalWeakTable<DateTimePicker, ModernDateTimePickerPainter> DateTimePickerPainters = [];
 
+        private static volatile bool systemDark = ReadSystemDarkMode();
+
         static ModernTheme()
         {
-            SystemEvents.UserPreferenceChanged += (_, _) => RefreshOpenWindows();
+            SystemEvents.UserPreferenceChanged += (_, _) =>
+            {
+                bool current = ReadSystemDarkMode();
+                if (current == systemDark) return;
+                systemDark = current;
+                if (UseSystemTheme) RefreshOpenWindows();
+            };
         }
 
         public static bool UseSystemTheme
@@ -65,20 +73,16 @@ namespace ATRACTool_Reloaded.ModernUI
 
         public static bool IsDarkMode => UseSystemTheme ? IsSystemDarkMode : SelectedThemeMode == AppThemeMode.Dark;
 
-        public static bool IsSystemDarkMode
+        public static bool IsSystemDarkMode => systemDark;
+
+        private static bool ReadSystemDarkMode()
         {
-            get
+            try
             {
-                try
-                {
-                    using RegistryKey? key = Registry.CurrentUser.OpenSubKey(PersonalizeKey);
-                    return key?.GetValue("AppsUseLightTheme") is int value && value == 0;
-                }
-                catch
-                {
-                    return false;
-                }
+                using RegistryKey? key = Registry.CurrentUser.OpenSubKey(PersonalizeKey);
+                return key?.GetValue("AppsUseLightTheme") is int value && value == 0;
             }
+            catch { return false; }
         }
 
         [DllImport("dwmapi.dll")]
@@ -271,6 +275,10 @@ namespace ATRACTool_Reloaded.ModernUI
 
                 case Panel panel:
                     panel.BackColor = ThemeColors.Window;
+                    break;
+
+                case ModernSettingsScroller scroller:
+                    scroller.RefreshTheme();
                     break;
 
                 case CheckedListBox checkedListBox:
@@ -585,7 +593,7 @@ namespace ATRACTool_Reloaded.ModernUI
                 _ => TextFormatFlags.Top,
             };
 
-            if (!label.AutoSize)
+            if (!label.AutoSize || label.MaximumSize.Width > 0)
             {
                 flags |= TextFormatFlags.WordBreak;
             }

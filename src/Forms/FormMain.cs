@@ -38,14 +38,12 @@ namespace ATRACTool_Reloaded
         private ToolStripMenuItem? miniDiscLp4ToolStripMenuItem;
         private string _decodeButtonBaseText = "Decode";
         private string _encodeButtonBaseText = "Encode";
-        //static FormSplash? fs;
-        static WindowSplash? fsWPF;
-        static object? lockobj;
-
         static WindowDebug? windowDebug;
 
         private volatile bool _isClosing = false;
         private int _closingCancelIssued = 0;
+        private static readonly TimeSpan MinimumSplashDuration = TimeSpan.FromSeconds(2);
+        private Task _startupTask = Task.CompletedTask;
         private bool _mainWindowHiddenForSplash = false;
         private double _opacityBeforeSplash = 1d;
         private bool _showInTaskbarBeforeSplash = true;
@@ -131,6 +129,25 @@ namespace ATRACTool_Reloaded
             PrepareMainWindowForSplash();
             InitializeNus3BankEncodeMenu();
             InitializeMiniDiscEncodeMenu();
+            fileFToolStripMenuItem.DropDownItems.Insert(1, new ToolStripMenuItem("プレイリストから開く (ATRAC1 / DSD / WAV / PCM)", null, (_, _) => OpenExplicitPlaylist()));
+            fileFToolStripMenuItem.DropDownItems.Insert(2, new ToolStripMenuItem("プレイリストファイルを読み込んで再生 (.atplaylist)", null, (_, _) => LoadExplicitPlaylist()));
+            toolsTToolStripMenuItem.DropDownItems.Add("プレイリスト作成・編集 (.atplaylist)", null, (_, _) => { using var editor = new FormPlaylistEditor(); editor.ShowDialog(this); });
+            var portableMenu = new ToolStripMenuItem("AEA / Walkman ATRAC3plus");
+            portableMenu.DropDownItems.Add("Playlist / 曲一覧・選曲", null, (_, _) =>
+            {
+                ShowExplicitPlaylist(new WindowPortablePlaylist());
+            });
+            portableMenu.DropDownItems.Add("PCM / FLAC / DSD → ATRAC (single final encode)", null, (_, _) =>
+            {
+                using var converter = new FormPortableEncode();
+                converter.ShowDialog(this);
+            });
+            toolsTToolStripMenuItem.DropDownItems.Add(portableMenu);
+            toolsTToolStripMenuItem.DropDownItems.Add("FFmpeg download (gyan.dev) / FFmpegを取得", null, (_, _) =>
+            {
+                using var downloader = new FormFfmpegDownload();
+                downloader.ShowDialog(this);
+            });
             DebugInfo("[FormMain] Initialized.");
         }
 
@@ -249,8 +266,8 @@ namespace ATRACTool_Reloaded
                 return;
             }
 
-            Opacity = _opacityBeforeSplash;
             ShowInTaskbar = _showInTaskbarBeforeSplash;
+            Opacity = _opacityBeforeSplash;
             _mainWindowHiddenForSplash = false;
             DebugInfo("[FormMain] Main window restored after splash screen.");
         }
@@ -263,388 +280,66 @@ namespace ATRACTool_Reloaded
         /// <param name="sender"></param>
         /// <param name="e"></param>
         private void FormMain_Load(object sender, EventArgs e)
+            => _startupTask = InitializeMainWindowAsync();
+
+        private async Task InitializeMainWindowAsync()
         {
             try
             {
                 DebugInfo("[FormMain] Load started.");
                 FileVersionInfo ver = FileVersionInfo.GetVersionInfo(Application.ExecutablePath);
-                Text = "ATRACTool Rel";
-
-                if (Directory.Exists(Directory.GetCurrentDirectory() + @"\_temp\"))
-                {
-                    Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp\");
-                }
-                if (Directory.Exists(Directory.GetCurrentDirectory() + @"\_tempAudio"))
-                {
-                    Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_tempAudio");
-                }
-
-                bool configInitialized = Common.Utils.LoadOrCreateConfig();
-                DebugInfo($"[FormMain] Config ready. initialized={configInitialized}");
-
-                if (File.Exists(Directory.GetCurrentDirectory() + @"\updated.dat"))
+                string root = Directory.GetCurrentDirectory();
+                string temp = Path.Combine(root, "_temp");
+                string tempAudio = Path.Combine(root, "_tempAudio");
+                string updateMarker = Path.Combine(root, "updated.dat");
+                bool updated = File.Exists(updateMarker);
+                if (updated)
                 {
                     TopMost = true;
                     TopMost = false;
                 }
 
                 FormMainInstance = this;
-
-                bool hideSplash = Utils.GetBool("HideSplash", false);
-                if (!hideSplash) // スプラッシュスクリーンあり
+                WindowSplash? splash = Utils.GetBool("HideSplash") ? null : StartSplash();
+                // StartSplash returns after the first render. Startup work counts toward the minimum.
+                Task minimumDisplay = splash == null ? Task.CompletedTask : Task.Delay(MinimumSplashDuration);
+                try
                 {
-                    lockobj = new object();
-
-                    lock (lockobj)
-                    {
-                        ThreadStart tds = new(StartThread);
-                        Thread thread = new(tds)
-                        {
-                            Name = "Splash",
-                            IsBackground = true
-                        };
-                        thread.SetApartmentState(ApartmentState.STA);
-                        thread.Start();
-
-                        Dmes d = new(ShowMessage);
-                        Thread.Sleep(4000);
-                        fsWPF?.Dispatcher.Invoke(d, "Initializing...");
-                        Thread.Sleep(2000);
-
-                        // The splash only reports the executable resources it is initializing.
-                        // License documents are distributed for attribution, but do not need to
-                        // be traversed or displayed as initialization targets.
-                        foreach (var files in Directory.GetFiles(Directory.GetCurrentDirectory() + @"\res", "*", SearchOption.TopDirectoryOnly))
-                        {
-                            FileInfo fi = new(files);
-                            if (fsWPF != null)
-                            {
-                                fsWPF?.Dispatcher.Invoke(d, string.Format(Localization.SplashFormFileCaption, fi.Name));
-                                Thread.Sleep(50);
-                            }
-                        }
-
-                        Directory.CreateDirectory(Directory.GetCurrentDirectory() + @"\_temp");
-                        ResetStatus();
-
-                        Thread.Sleep(2000);
-                        fsWPF?.Dispatcher.Invoke(d, Localization.SplashFormConfigCaption);
-                        Thread.Sleep(2000);
-
-                        int ts = Utils.GetInt("ToolStrip", 65535);
-                        //string prm1 = Config.Entry["ATRAC3_Params"].Value, prm2 = Config.Entry["ATRAC9_Params"].Value, prm3 = Config.Entry["Walkman_Params"].Value;
-                        if (ts != 65535)
-                        {
-                            switch (ts)
-                            {
-                                case 0:
-                                    Common.Generic.ATRACFlag = 0;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    walkmanToolStripMenuItem.Checked = false;
-                                    toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                    EncodeMethodIsATRAC(true);
-                                    break;
-                                case 1:
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    walkmanToolStripMenuItem.Checked = false;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    EncodeMethodIsATRAC(true);
-                                    break;
-                                case 3:
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    walkmanToolStripMenuItem.Checked = false;
-                                    SetNus3BankEncodeOutput(true);
-                                    toolStripDropDownButton_EF.Text = NusSoundEncodingMethodCaption;
-                                    EncodeMethodIsATRAC(true);
-                                    break;
-                                case 2:
-                                    Common.Generic.ATRACFlag = 2;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    walkmanToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "Walkman";
-                                    EncodeMethodIsATRAC(false);
-                                    break;
-                                case 4:
-                                    RestoreConfiguredMiniDiscSelection();
-                                    break;
-                            }
-                        }
-
-                        Common.Generic.EncodeParamAT3 = Utils.GetString("ATRAC3_Params", string.Empty);
-                        Common.Generic.EncodeParamAT9 = Utils.GetString("ATRAC9_Params", string.Empty);
-                        Common.Generic.EncodeParamWalkman = Utils.GetString("Walkman_Params", string.Empty);
-
-                        int wOutFmt = Utils.GetInt("Walkman_EveryFmt_OutputFmt", 1);
-                        switch (wOutFmt)
-                        {
-                            case 0:
-                                Common.Generic.WalkmanEveryFilter = "PCM ATRAC (*.oma)|*.oma;";
-                                break;
-                            case 1:
-                                Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3 (*.oma)|*.oma;";
-                                break;
-                            case 2:
-                                Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3 (*.omg)|*.omg;";
-                                break;
-                            case 3:
-                                Common.Generic.WalkmanEveryFilter = "ATRAC3 Advanced Lossless (*.oma)|*.oma;";
-                                break;
-                            case 4:
-                                Common.Generic.WalkmanEveryFilter = "ATRAC3 Video Clip (*.kdr)|*.kdr;";
-                                break;
-                            case 5:
-                                Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3+ (*.oma)|*.oma;";
-                                break;
-                            case 6:
-                                Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3+ (*.omg)|*.omg;";
-                                break;
-                            case 7:
-                                Common.Generic.WalkmanEveryFilter = "ATRAC3+ Advanced Lossless (*.oma)|*.oma;";
-                                break;
-                            case 8:
-                                Common.Generic.WalkmanEveryFilter = "ATRAC3+ Video Clip (*.kdr)|*.kdr;";
-                                break;
-                        }
-
-                        Generic.lpcreate = Utils.GetBool("LPC_Create", false);
-
-                        int at3Console = Utils.GetInt("ATRAC3_Console", 0);
-                        Generic.IsAT3PS3 = (at3Console == 1);
-
-                        int at9Console = Utils.GetInt("ATRAC9_Console", 0);
-                        Generic.IsAT9PS4 = (at9Console == 1);
-
-                        Generic.IsAT3LoopPoint = Utils.GetBool("ATRAC3_LoopPoint", false);
-                        Generic.IsAT3LoopSound = Utils.GetBool("ATRAC3_LoopSound", false);
-
-                        Generic.IsAT9LoopPoint = Utils.GetBool("ATRAC9_LoopPoint", false);
-                        Generic.IsAT9LoopSound = Utils.GetBool("ATRAC9_LoopSound", false);
-
-                        Thread.Sleep(1000);
-
-                        bool Debugmode = Utils.GetBool("Debugmode", false);
-                        if (Debugmode)
-                        {
-                            fsWPF?.Dispatcher.Invoke(d, "Debug mode is activated");
-                            Thread.Sleep(500);
-                        }
-
-                        try
-                        {
-                            bool chkUpdate = Utils.GetBool("Check_Update", true);
-                            if (chkUpdate)
-                            {
-                                fsWPF?.Dispatcher.Invoke(d, Localization.SplashFormUpdateCaption);
-                                Thread.Sleep(500);
-                                if (File.Exists(Directory.GetCurrentDirectory() + @"\updated.dat"))
-                                {
-                                    fsWPF?.Dispatcher.Invoke(d, Localization.SplashFormUpdatingCaption);
-                                    File.Delete(Directory.GetCurrentDirectory() + @"\updated.dat");
-                                    string updpath = Directory.GetCurrentDirectory()[..Directory.GetCurrentDirectory().LastIndexOf('\\')];
-                                    DirectoryInfo di = new(updpath + @"\updater-temp");
-                                    Common.Utils.RemoveReadonlyAttribute(di);
-                                    File.Delete(updpath + @"\updater.exe");
-                                    File.Delete(updpath + @"\atractool-rel.zip");
-                                    Common.Utils.DeleteDirectory(updpath + @"\updater-temp");
-
-                                    fsWPF?.Dispatcher.Invoke(d, Localization.SplashFormUpdatedCaption);
-                                    MessageBox.Show(Localization.UpdateCompletedCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information,  MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
-                                }
-                                else
-                                {
-                                    var update = Task.Run(CheckForUpdatesForInit);
-                                    update.Wait();
-                                }
-                                fsWPF?.Dispatcher.Invoke(d, "Update check completed.");
-                                Thread.Sleep(500);
-                            }
-                            else
-                            {
-                                fsWPF?.Dispatcher.Invoke(d, "Skip Update");
-                                Thread.Sleep(500);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            DebugWarn($"[FormMain] Startup update check failed. error={ex.Message}");
-                            MessageBox.Show("An error occured.\n" + ex, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
-                        }
-
-                        if (Debugmode)
-                        {
-                            fsWPF?.Dispatcher.Invoke(d, "Initialize Debug window...");
-                            Thread.Sleep(800);
-                            InitDebugWindow();
-                            fsWPF?.Dispatcher.Invoke(d, "Debug window initialize Completed.");
-                            Thread.Sleep(500);
-                        }
-
-                        fsWPF?.Dispatcher.Invoke(d, "Starting...");
-                        Thread.Sleep(800);
-                    }
-
-                    CloseSplash();
-                    RestoreMainWindowAfterSplash();
-                }
-                else // スプラッシュスクリーンなし
-                {
-                    RestoreMainWindowAfterSplash();
-                    Directory.CreateDirectory(Directory.GetCurrentDirectory() + @"\_temp");
+                    if (Directory.Exists(temp)) Utils.DeleteDirectoryFiles(temp);
+                    else Directory.CreateDirectory(temp);
+                    if (Directory.Exists(tempAudio)) Utils.DeleteDirectoryFiles(tempAudio);
                     ResetStatus();
 
-                    int ts = Utils.GetInt("ToolStrip", 65535);
-                    //string prm1 = Config.Entry["ATRAC3_Params"].Value, prm2 = Config.Entry["ATRAC9_Params"].Value, prm3 = Config.Entry["Walkman_Params"].Value;
-                    if (ts != 65535)
+                    ReportSplash(splash, Localization.SplashFormConfigCaption);
+                    RestoreEncodingMethod();
+                    LoadConversionSettings();
+                    PrepareStartupUpdate(splash, updated, updateMarker);
+
+                    if (Utils.GetBool("Debugmode"))
                     {
-                        switch (ts)
-                        {
-                            case 0:
-                                Common.Generic.ATRACFlag = 0;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                aTRAC9ToolStripMenuItem.Checked = false;
-                                walkmanToolStripMenuItem.Checked = false;
-                                toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                EncodeMethodIsATRAC(true);
-                                break;
-                            case 1:
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = true;
-                                walkmanToolStripMenuItem.Checked = false;
-                                toolStripDropDownButton_EF.Text = "ATRAC9";
-                                EncodeMethodIsATRAC(true);
-                                break;
-                            case 3:
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = false;
-                                walkmanToolStripMenuItem.Checked = false;
-                                SetNus3BankEncodeOutput(true);
-                                toolStripDropDownButton_EF.Text = NusSoundEncodingMethodCaption;
-                                EncodeMethodIsATRAC(true);
-                                break;
-                            case 2:
-                                Common.Generic.ATRACFlag = 2;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = false;
-                                walkmanToolStripMenuItem.Checked = true;
-                                toolStripDropDownButton_EF.Text = "Walkman";
-                                EncodeMethodIsATRAC(false);
-                                break;
-                            case 4:
-                                RestoreConfiguredMiniDiscSelection();
-                                break;
-                        }
-                    }
-
-                    Common.Generic.EncodeParamAT3 = Utils.GetString("ATRAC3_Params", string.Empty);
-                    Common.Generic.EncodeParamAT9 = Utils.GetString("ATRAC9_Params", string.Empty);
-                    Common.Generic.EncodeParamWalkman = Utils.GetString("Walkman_Params", string.Empty);
-
-                    int wOutFmt = Utils.GetInt("Walkman_EveryFmt_OutputFmt", 1);
-                    switch (wOutFmt)
-                    {
-                        case 0:
-                            Common.Generic.WalkmanEveryFilter = "PCM ATRAC (*.oma)|*.oma;";
-                            break;
-                        case 1:
-                            Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3 (*.oma)|*.oma;";
-                            break;
-                        case 2:
-                            Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3 (*.omg)|*.omg;";
-                            break;
-                        case 3:
-                            Common.Generic.WalkmanEveryFilter = "ATRAC3 Advanced Lossless (*.oma)|*.oma;";
-                            break;
-                        case 4:
-                            Common.Generic.WalkmanEveryFilter = "ATRAC3 Video Clip (*.kdr)|*.kdr;";
-                            break;
-                        case 5:
-                            Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3+ (*.oma)|*.oma;";
-                            break;
-                        case 6:
-                            Common.Generic.WalkmanEveryFilter = "OpenMG ATRAC3+ (*.omg)|*.omg;";
-                            break;
-                        case 7:
-                            Common.Generic.WalkmanEveryFilter = "ATRAC3+ Advanced Lossless (*.oma)|*.oma;";
-                            break;
-                        case 8:
-                            Common.Generic.WalkmanEveryFilter = "ATRAC3+ Video Clip (*.kdr)|*.kdr;";
-                            break;
-                    }
-
-
-                    Generic.lpcreate = Utils.GetBool("LPC_Create", false);
-
-                    int at3Console = Utils.GetInt("ATRAC3_Console", 0);
-                    Generic.IsAT3PS3 = (at3Console == 1);
-                    int at9Console = Utils.GetInt("ATRAC9_Console", 0);
-                    Generic.IsAT9PS4 = (at9Console == 1);
-
-                    Generic.IsAT3LoopPoint = Utils.GetBool("ATRAC3_LoopPoint", false);
-                    Generic.IsAT3LoopSound = Utils.GetBool("ATRAC3_LoopSound", false);
-
-                    Generic.IsAT9LoopPoint = Utils.GetBool("ATRAC9_LoopPoint", false);
-                    Generic.IsAT9LoopSound = Utils.GetBool("ATRAC9_LoopSound", false);
-
-                    bool chkUpdate = Utils.GetBool("Check_Update", true);
-                    if (chkUpdate)
-                    {
-                        try
-                        {
-                            if (File.Exists(Directory.GetCurrentDirectory() + @"\updated.dat"))
-                            {
-                                File.Delete(Directory.GetCurrentDirectory() + @"\updated.dat");
-                                string updpath = Directory.GetCurrentDirectory()[..Directory.GetCurrentDirectory().LastIndexOf('\\')];
-                                DirectoryInfo di = new(updpath + @"\updater-temp");
-                                Common.Utils.RemoveReadonlyAttribute(di);
-                                File.Delete(updpath + @"\updater.exe");
-                                File.Delete(updpath + @"\atractool-rel.zip");
-                                Common.Utils.DeleteDirectory(updpath + @"\updater-temp");
-
-                                MessageBox.Show(this, Localization.UpdateCompletedCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            }
-                            else
-                            {
-                                var update = Task.Run(CheckForUpdatesForInit);
-                                update.Wait();
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            DebugWarn($"[FormMain] Startup update check failed. error={ex.Message}");
-                            MessageBox.Show(this, "An error occured.\n" + ex, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        }
-                    }
-
-                    bool Debugmode = Utils.GetBool("Debugmode", false);
-                    if (Debugmode)
-                    {
+                        ReportSplash(splash, "Initialize Debug window...");
                         InitDebugWindow();
-                        Thread.Sleep(500);
+                    }
+
+                    ReportSplash(splash, "Starting...");
+                    toolStripStatusLabel_EncMethod.Alignment = ToolStripItemAlignment.Right;
+                    Text = ver.FileVersion == null ? "ATRACTool" : $"ATRACTool ( build: {ver.FileVersion} )";
+                    panel_Main.BackgroundImage = Resources.SIE;
+                    if (!minimumDisplay.IsCompleted)
+                    {
+                        // Load can return while the transparent main window is still waiting.
+                        bool wasEnabled = Enabled;
+                        Enabled = false;
+                        try { await minimumDisplay; }
+                        finally { if (!IsDisposed && !Disposing) Enabled = wasEnabled; }
                     }
                 }
-
-                toolStripStatusLabel_EncMethod.Alignment = ToolStripItemAlignment.Right;
-
-
-
-                if (ver.FileVersion != null)
+                finally
                 {
-                    Text = "ATRACTool ( build: " + ver.FileVersion.ToString() + " )";
+                    try { if (splash != null) splash.Dispatcher.Invoke(splash.Close); }
+                    finally { RestoreMainWindowAfterSplash(); }
                 }
-                else
-                {
-                    Text = "ATRACTool";
-                }
-
-                panel_Main.BackgroundImage = Resources.SIE;
+                if (_isClosing || IsDisposed || Disposing) return;
                 Activate();
 
                 if (!Utils.OpenMGCheck64() && !Utils.OpenMGCheck64_32())
@@ -667,38 +362,152 @@ namespace ATRACTool_Reloaded
             }
         }
 
-        #region SplashScreenCommon
-        private static void StartThread()
+        private static WindowSplash? StartSplash()
         {
-            //fs = new FormSplash();
-            //Application.Run(fs);
-            fsWPF = new WindowSplash();
-            WpfWindowRegistry.Register(fsWPF);
-            fsWPF.ShowDialog();
+            // Complete on first render, or unblock startup if the splash fails to open.
+            var ready = new TaskCompletionSource<WindowSplash?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Thread thread = new(() =>
+            {
+                try
+                {
+                    var splash = new WindowSplash();
+                    splash.ContentRendered += (_, _) => ready.TrySetResult(splash);
+                    WpfWindowRegistry.Register(splash);
+                    splash.ShowDialog();
+                }
+                catch (Exception ex) { DebugError("[Splash] Could not show startup window: " + ex); }
+                finally { ready.TrySetResult(null); }
+            }) { Name = "Splash", IsBackground = true };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return ready.Task.GetAwaiter().GetResult();
         }
 
-
-        private static void CloseSplash()
+        private static void ReportSplash(WindowSplash? splash, string message)
         {
-            Dop d = new(CloseForm);
-            //fs?.Invoke(d);
-            fsWPF?.Dispatcher.Invoke(d);
+            if (splash == null) return;
+            splash.Dispatcher.Invoke(() => splash.ProgressMsg = message);
+            DebugInfo("[Splash] " + message);
         }
 
-        private delegate void Dop();
-        private static void CloseForm()
+        private void RestoreEncodingMethod()
         {
-            //fs?.Close();
-            fsWPF?.Close();
+            int method = Utils.GetInt("ToolStrip", 65535);
+            if (method == 4)
+            {
+                RestoreConfiguredMiniDiscSelection();
+                return;
+            }
+            if (method is < 0 or > 3) return;
+
+            Generic.ATRACFlag = method == 3 ? (sbyte)1 : (sbyte)method;
+            aTRAC3ATRAC3ToolStripMenuItem.Checked = method == 0;
+            aTRAC9ToolStripMenuItem.Checked = method == 1;
+            walkmanToolStripMenuItem.Checked = method == 2;
+            if (method == 3) SetNus3BankEncodeOutput(true);
+            toolStripDropDownButton_EF.Text = method switch
+            {
+                0 => "ATRAC3 / ATRAC3+",
+                1 => "ATRAC9",
+                2 => "Walkman",
+                _ => NusSoundEncodingMethodCaption
+            };
+            EncodeMethodIsATRAC(method != 2);
         }
 
-        private delegate void Dmes(string message);
-        private static void ShowMessage(string message)
+        private void StartDownloadedUpdate()
         {
-            //fs!.label_log.Text = message;
-            fsWPF!.TextBlock_Log.Text = message;
+            string root = Directory.GetCurrentDirectory();
+            string parent = Directory.GetParent(root)?.FullName ?? throw new IOException("Invalid install directory.");
+            string workspace = Directory.CreateDirectory(Path.Combine(parent, ".atractool-update-" + Guid.NewGuid().ToString("N"))).FullName;
+            string updater = Path.Combine(workspace, "updater.exe");
+            try
+            {
+                // Program.Main requires the original updater even if installation fails.
+                File.Copy(Path.Combine(root, "res", "updater.exe"), updater);
+                string type = Generic.ApplicationPortable ? "portable" : "release";
+                File.WriteAllText(Path.Combine(workspace, "updater.dat"), $"{root}\r\n{type}\r\n{Environment.ProcessId}");
+                File.Move(Path.Combine(root, "res", "atractool-rel.zip"), Path.Combine(workspace, "atractool-rel.zip"));
+                using var process = Process.Start(new ProcessStartInfo(updater)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = workspace
+                }) ?? throw new IOException("Updater did not start.");
+            }
+            catch
+            {
+                CleanupUpdateWorkspace(workspace);
+                throw;
+            }
+            Close();
         }
-        #endregion
+
+        private static void CleanupUpdateWorkspace(string workspace)
+        {
+            try
+            {
+                if (!Directory.Exists(workspace) || File.GetAttributes(workspace).HasFlag(FileAttributes.ReparsePoint)) return;
+                foreach (string name in new[] { "updater.dat", "atractool-rel.zip", "updater.exe" })
+                    File.Delete(Path.Combine(workspace, name));
+                Directory.Delete(workspace, recursive: false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                DebugWarn($"[Update] Workspace retained: {workspace}. {ex.Message}");
+            }
+        }
+
+        private static async Task CleanupAfterUpdaterExitAsync(string workspace, int pid)
+        {
+            try
+            {
+                using var updater = Process.GetProcessById(pid);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                await updater.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (ArgumentException) { } // Updater already exited.
+            catch (Exception ex)
+            {
+                DebugWarn($"[Update] Cleanup deferred: {ex.Message}");
+                return;
+            }
+            CleanupUpdateWorkspace(workspace);
+        }
+
+        private void PrepareStartupUpdate(WindowSplash? splash, bool updated, string marker)
+        {
+            if (!updated)
+            {
+                if (Utils.GetBool("Check_Update", true)) Shown += StartUpdateCheckAfterShown;
+                return;
+            }
+
+            try
+            {
+                ReportSplash(splash, Localization.SplashFormUpdatingCaption);
+                string root = Directory.GetParent(Directory.GetCurrentDirectory())!.FullName;
+                string[] update = File.ReadLines(marker).Take(3).ToArray();
+                File.Delete(marker);
+                const string prefix = ".atractool-update-";
+                if (update is ["updated.", var name, var processId] && int.TryParse(processId, out int pid) && pid > 0 &&
+                    name.StartsWith(prefix, StringComparison.Ordinal) && name.Length == prefix.Length + 32 &&
+                    Guid.TryParseExact(name[prefix.Length..], "N", out _))
+                    _ = CleanupAfterUpdaterExitAsync(Path.Combine(root, name), pid);
+                ReportSplash(splash, Localization.SplashFormUpdatedCaption);
+                ShowStartupMessage(Localization.UpdateCompletedCaption, Localization.MSGBoxSuccessCaption, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                DebugWarn($"[FormMain] Startup update check failed. error={ex.Message}");
+                ShowStartupMessage("An error occured.\n" + ex, Localization.MSGBoxWarningCaption, MessageBoxIcon.Warning);
+            }
+
+            void ShowStartupMessage(string message, string caption, MessageBoxIcon icon)
+            {
+                if (splash == null) MessageBox.Show(this, message, caption, MessageBoxButtons.OK, icon);
+                else MessageBox.Show(message, caption, MessageBoxButtons.OK, icon, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
+            }
+        }
 
         #region WindowDebugCommon
         public enum DebugLogLevel
@@ -777,6 +586,7 @@ namespace ATRACTool_Reloaded
 
         private static void EnqueueLog(DebugLogLevel level, string message)
         {
+            ConversionLog.Write(level.ToString(), message);
             _debugMsgQueue.Enqueue(new DebugLogEntry(level, message, DateTime.Now));
             while (_debugMsgQueue.Count > MaxQueuedDebugMessages && _debugMsgQueue.TryDequeue(out _)) { }
 
@@ -787,15 +597,8 @@ namespace ATRACTool_Reloaded
         private static void FlushQueuedDebugMessages()
         {
             var wd = windowDebug;
-            if (wd == null) return;
-
-            wd.Dispatcher.BeginInvoke(new Action(() =>
-            {
-                while (_debugMsgQueue.TryDequeue(out var entry))
-                {
-                    wd.AppendLog(entry); // ★WindowDebug側へ
-                }
-            }));
+            if (wd != null && _debugReady.IsSet)
+                wd.ScheduleLogFlush(_debugMsgQueue);
         }
 
         public sealed class DebugFormInfo
@@ -988,6 +791,36 @@ namespace ATRACTool_Reloaded
             ResetStatus();
         }
 
+        private static void ClearTemporaryJacketFiles()
+        {
+            string jacketDirectory = Path.Combine(Directory.GetCurrentDirectory(), "_temp", "jacket");
+            if (!Directory.Exists(jacketDirectory))
+                return;
+
+            try
+            {
+                DebugInfo($"[FormMain] Temporary jacket cleanup started. path={jacketDirectory}");
+                Utils.TryDeleteDirectoryContents(jacketDirectory);
+
+                if (Directory.EnumerateFileSystemEntries(jacketDirectory).Any())
+                {
+                    DebugWarn($"[FormMain] Temporary jacket cleanup left locked entries. path={jacketDirectory}");
+                }
+                else
+                {
+                    DebugInfo($"[FormMain] Temporary jacket cleanup completed. path={jacketDirectory}");
+                }
+            }
+            catch (IOException ex)
+            {
+                DebugWarn($"[FormMain] Temporary jacket cleanup failed. path={jacketDirectory}, error={ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                DebugWarn($"[FormMain] Temporary jacket cleanup failed. path={jacketDirectory}, error={ex.Message}");
+            }
+        }
+
         /// <summary>
         /// ファイルを閉じる
         /// </summary>
@@ -1023,81 +856,47 @@ namespace ATRACTool_Reloaded
             using Form FSS = new FormSettings(false);
             FSS.ShowDialog();
 
-            // ダイアログで更新された最新の値をここで読み直す
-            string prm1 = Config.Entry["ATRAC3_Params"].Value;
-            string prm2 = Config.Entry["ATRAC9_Params"].Value;
-            string prm3 = Config.Entry["Walkman_Params"].Value;
+            RefreshConversionSettings();
+        }
 
-            // ATRAC3
-            Common.Generic.EncodeParamAT3 = string.IsNullOrWhiteSpace(prm1)
-                ? string.Empty
-                : prm1;
+        private static void LoadConversionSettings()
+        {
+            Generic.EncodeParamAT3 = Utils.GetString("ATRAC3_Params");
+            Generic.EncodeParamAT9 = Utils.GetString("ATRAC9_Params");
+            Generic.EncodeParamWalkman = Utils.GetString("Walkman_Params");
+            Generic.WalkmanEveryFilter = Utils.GetWalkmanSaveFilter(Utils.GetInt("Walkman_EveryFmt_OutputFmt", 1));
+            Generic.lpcreate = Utils.GetBool("LPC_Create");
+            Generic.IsAT3PS3 = Utils.GetInt("ATRAC3_Console") == 1;
+            Generic.IsAT9PS4 = Utils.GetInt("ATRAC9_Console") == 1;
+            Generic.IsAT3LoopPoint = Utils.GetBool("ATRAC3_LoopPoint");
+            Generic.IsAT3LoopSound = Utils.GetBool("ATRAC3_LoopSound");
+            Generic.IsAT9LoopPoint = Utils.GetBool("ATRAC9_LoopPoint");
+            Generic.IsAT9LoopSound = Utils.GetBool("ATRAC9_LoopSound");
+        }
 
-            // ATRAC9
-            Common.Generic.EncodeParamAT9 = string.IsNullOrWhiteSpace(prm2)
-                ? string.Empty
-                : prm2;
+        internal static void RefreshConversionSettings()
+        {
+            LoadConversionSettings();
+            var preview = FormLPC.FormLPCInstance;
+            if (preview == null || preview.IsDisposed || preview.Disposing) return;
+            ApplyPreviewCaution(preview, refreshing: true);
+        }
 
-            // Walkman
-            Common.Generic.EncodeParamWalkman = string.IsNullOrWhiteSpace(prm3)
-                ? string.Empty
-                : prm3;
-
-            bool lpc = Utils.GetBool("LPC_Create", false);
-            switch (lpc)
+        private static void ApplyPreviewCaution(FormLPC preview, bool refreshing)
+        {
+            bool at3 = Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound;
+            bool at9 = Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound;
+            if (at3 || (at9 && (!refreshing || !Generic.lpcreate)))
             {
-                case true:
-                    Generic.lpcreate = true;
-                    if (FormLPC.FormLPCInstance is not null) FormLPC.FormLPCInstance.CautionLabel = "LPC Enabled. The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                    break;
-                case false:
-                    Generic.lpcreate = false;
-                    if (FormLPC.FormLPCInstance is not null) FormLPC.FormLPCInstance.CautionLabel = string.Empty;
-                    break;
+                string codec = at3 && at9 ? "ATRAC3/ATRAC9" : at3 ? "ATRAC3" : "ATRAC9";
+                if (refreshing) preview.SetLoopPreviewChecked(false);
+                preview.CautionLabel = $"[{codec}] {EncodePreviewCautionCaption}";
             }
-
-            int at3Console = Utils.GetInt("ATRAC3_Console", 0);
-            Generic.IsAT3PS3 = (at3Console == 1);
-            int at9Console = Utils.GetInt("ATRAC9_Console", 0);
-            Generic.IsAT9PS4 = (at9Console == 1);
-
-            Generic.IsAT3LoopPoint = Utils.GetBool("ATRAC3_LoopPoint", false);
-            Generic.IsAT3LoopSound = Utils.GetBool("ATRAC3_LoopSound", false);
-
-            Generic.IsAT9LoopPoint = Utils.GetBool("ATRAC9_LoopPoint", false);
-            Generic.IsAT9LoopSound = Utils.GetBool("ATRAC9_LoopSound", false);
-
-            if (FormLPC.FormLPCInstance is not null)
+            else
             {
-                if (Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound)
-                {
-                    if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
-                    {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
-                        FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3/ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                    }
-                    else
-                    {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
-                        FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                    }
-                }
-                else if (Generic.lpcreate)
-                {
-                    FormLPC.FormLPCInstance.CautionLabel = "LPC Enabled. The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                }
-                else
-                {
-                    if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
-                    {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
-                        FormLPC.FormLPCInstance.CautionLabel = "[ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                    }
-                    else
-                    {
-                        FormLPC.FormLPCInstance.CautionLabel = string.Empty;
-                    }
-                }
+                preview.CautionLabel = Generic.lpcreate
+                    ? "LPC Enabled. The settings made on this screen are for confirmation only and will not be reflected in the actual output."
+                    : string.Empty;
             }
         }
 
@@ -1186,7 +985,7 @@ namespace ATRACTool_Reloaded
                                         Common.Generic.ProcessFlag = Constants.ProcessType.Update;
                                         Common.Generic.ProgressMax = 100;
                                         using FormProgress form = new();
-                                        form.ShowDialog();
+                                        form.ShowDialog(this);
 
                                         if (Common.Generic.Result == false)
                                         {
@@ -1198,52 +997,7 @@ namespace ATRACTool_Reloaded
                                         DialogResult dr2 = MessageBox.Show(Localization.DebugModeUpdateConfirmCaption, Localization.MSGBoxConfirmCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                                         if (dr2 == DialogResult.Yes)
                                         {
-                                            string updpath = Directory.GetCurrentDirectory()[..Directory.GetCurrentDirectory().LastIndexOf('\\')];
-
-                                            if (File.Exists(updpath + @"\updater.exe"))
-                                            {
-                                                File.Delete(updpath + @"\updater.exe");
-                                            }
-                                            if (Directory.Exists(updpath + @"\updater-temp"))
-                                            {
-                                                Common.Utils.DeleteDirectory(updpath + @"\updater-temp");
-                                            }
-                                            if (File.Exists(updpath + @"\atractool-rel.zip"))
-                                            {
-                                                File.Delete(updpath + @"\atractool-rel.zip");
-                                            }
-
-                                            File.Move(Directory.GetCurrentDirectory() + @"\res\updater.exe", updpath + @"\updater.exe");
-                                            string wtext;
-                                            switch (Common.Generic.ApplicationPortable)
-                                            {
-                                                case false:
-                                                    {
-                                                        wtext = Directory.GetCurrentDirectory() + "\r\nrelease";
-                                                    }
-                                                    break;
-                                                case true:
-                                                    {
-                                                        wtext = Directory.GetCurrentDirectory() + "\r\nportable";
-                                                    }
-                                                    break;
-                                            }
-                                            File.WriteAllText(updpath + @"\updater.txt", wtext);
-                                            File.Move(updpath + @"\updater.txt", updpath + @"\updater.dat");
-                                            if (File.Exists(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip"))
-                                            {
-                                                File.Move(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip", updpath + @"\atractool-rel.zip");
-                                            }
-
-                                            ProcessStartInfo pi = new()
-                                            {
-                                                FileName = updpath + @"\updater.exe",
-                                                Arguments = null,
-                                                UseShellExecute = true,
-                                                WindowStyle = ProcessWindowStyle.Normal,
-                                            };
-                                            Process.Start(pi);
-                                            Close();
+                                            StartDownloadedUpdate();
                                             return;
                                         }
                                         else
@@ -1324,7 +1078,7 @@ namespace ATRACTool_Reloaded
                                         Common.Generic.ProcessFlag = Constants.ProcessType.Update;
                                         Common.Generic.ProgressMax = 100;
                                         using FormProgress form = new();
-                                        form.ShowDialog();
+                                        form.ShowDialog(this);
 
                                         if (Common.Generic.Result == false)
                                         {
@@ -1333,52 +1087,7 @@ namespace ATRACTool_Reloaded
                                             return;
                                         }
 
-                                        string updpath = Directory.GetCurrentDirectory()[..Directory.GetCurrentDirectory().LastIndexOf('\\')];
-
-                                        if (File.Exists(updpath + @"\updater.exe"))
-                                        {
-                                            File.Delete(updpath + @"\updater.exe");
-                                        }
-                                        if (Directory.Exists(updpath + @"\updater-temp"))
-                                        {
-                                            Common.Utils.DeleteDirectory(updpath + @"\updater-temp");
-                                        }
-                                        if (File.Exists(updpath + @"\atractool-rel.zip"))
-                                        {
-                                            File.Delete(updpath + @"\atractool-rel.zip");
-                                        }
-
-                                        File.Move(Directory.GetCurrentDirectory() + @"\res\updater.exe", updpath + @"\updater.exe");
-                                        string wtext;
-                                        switch (Common.Generic.ApplicationPortable)
-                                        {
-                                            case false:
-                                                {
-                                                    wtext = Directory.GetCurrentDirectory() + "\r\nrelease";
-                                                }
-                                                break;
-                                            case true:
-                                                {
-                                                    wtext = Directory.GetCurrentDirectory() + "\r\nportable";
-                                                }
-                                                break;
-                                        }
-                                        File.WriteAllText(updpath + @"\updater.txt", wtext);
-                                        File.Move(updpath + @"\updater.txt", updpath + @"\updater.dat");
-                                        if (File.Exists(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip"))
-                                        {
-                                            File.Move(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip", updpath + @"\atractool-rel.zip");
-                                        }
-
-                                        ProcessStartInfo pi = new()
-                                        {
-                                            FileName = updpath + @"\updater.exe",
-                                            Arguments = null,
-                                            UseShellExecute = true,
-                                            WindowStyle = ProcessWindowStyle.Normal,
-                                        };
-                                        Process.Start(pi);
-                                        Close();
+                                        StartDownloadedUpdate();
                                         return;
                                     }
                                     else
@@ -1423,6 +1132,44 @@ namespace ATRACTool_Reloaded
         /// (Task) アプリケーション起動時のアップデート確認
         /// </summary>
         /// <returns></returns>
+        private async void StartUpdateCheckAfterShown(object? sender, EventArgs e)
+        {
+            Shown -= StartUpdateCheckAfterShown;
+            checkForUpdatesUToolStripMenuItem.Enabled = false;
+            try
+            {
+                await CheckForUpdatesForInit();
+            }
+            catch (Exception ex) { DebugWarn("[UpdateCheck] Startup check failed. " + ex.Message); }
+            finally
+            {
+                if (!_isClosing && !IsDisposed) checkForUpdatesUToolStripMenuItem.Enabled = true;
+            }
+        }
+
+        private async Task<string?> ReadStartupUpdateVersionAsync()
+        {
+            using Stream stream = await Common.Network.GetWebStreamAsync(appUpdatechecker,
+                Common.Network.GetUri("https://raw.githubusercontent.com/XyLe-GBP/ATRACTool-Reloaded/master/VERSIONINFO"));
+            using var reader = new StreamReader(stream);
+            string version = ExtractVersionInfo(await reader.ReadToEndAsync());
+            return _isClosing || IsDisposed || Disposing ? null : version;
+        }
+
+        // An update prompt must not interrupt a modal conversion or settings dialog.
+        private async Task<bool> CanShowStartupUpdateAsync()
+        {
+            if (_isClosing || IsDisposed || Disposing) return false;
+            if (ActiveForm == this) return true;
+            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ActivatedMain(object? sender, EventArgs e) => ready.TrySetResult(true);
+            void ClosedMain(object? sender, FormClosedEventArgs e) => ready.TrySetResult(false);
+            Activated += ActivatedMain;
+            FormClosed += ClosedMain;
+            try { return await ready.Task && !_isClosing && !IsDisposed; }
+            finally { Activated -= ActivatedMain; FormClosed -= ClosedMain; }
+        }
+
         private async Task CheckForUpdatesForInit()
         {
             bool IsDebug = Utils.GetBool("Debugmode");
@@ -1435,12 +1182,9 @@ namespace ATRACTool_Reloaded
                     MessageBox.Show(Localization.DebugmodeEnableWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     try
                     {
-                        string hv = null!;
-
-                        using Stream hcs = await Task.Run(() => Common.Network.GetWebStreamAsync(appUpdatechecker, Common.Network.GetUri("https://raw.githubusercontent.com/XyLe-GBP/ATRACTool-Reloaded/master/VERSIONINFO")));
-                        using StreamReader hsr = new(hcs);
-                        hv = await Task.Run(() => hsr.ReadToEndAsync());
-                        Common.Generic.GitHubLatestVersion = ExtractVersionInfo(hv);
+                        string? version = await ReadStartupUpdateVersionAsync();
+                        if (version == null) return;
+                        Common.Generic.GitHubLatestVersion = version;
                         DebugInfo($"[UpdateCheck] Latest version fetched. latest={Common.Generic.GitHubLatestVersion}");
 
                         string dummyver = "1.23.4567.890";
@@ -1449,7 +1193,8 @@ namespace ATRACTool_Reloaded
                         {
                             case -1:
                                 {
-                                    DialogResult dr = MessageBox.Show(Localization.LatestCaption + Common.Generic.GitHubLatestVersion + "\n" + Localization.CurrentCaption + dummyver + "\n" + Localization.UpdateConfirmCaption, Localization.MSGBoxConfirmCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                                    if (!await CanShowStartupUpdateAsync()) return;
+                                    DialogResult dr = MessageBox.Show(this, Localization.LatestCaption + Common.Generic.GitHubLatestVersion + "\n" + Localization.CurrentCaption + dummyver + "\n" + Localization.UpdateConfirmCaption, Localization.MSGBoxConfirmCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                                     if (dr == DialogResult.Yes)
                                     {
                                         using FormUpdateApplicationType fuat = new();
@@ -1472,7 +1217,7 @@ namespace ATRACTool_Reloaded
                                         Common.Generic.ProcessFlag = Constants.ProcessType.Update;
                                         Common.Generic.ProgressMax = 100;
                                         using FormProgress form = new();
-                                        form.ShowDialog();
+                                        form.ShowDialog(this);
 
                                         if (Common.Generic.Result == false)
                                         {
@@ -1484,52 +1229,7 @@ namespace ATRACTool_Reloaded
                                         DialogResult dr2 = MessageBox.Show(Localization.DebugModeUpdateConfirmCaption, Localization.MSGBoxConfirmCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                                         if (dr2 == DialogResult.Yes)
                                         {
-                                            string updpath = Directory.GetCurrentDirectory()[..Directory.GetCurrentDirectory().LastIndexOf('\\')];
-
-                                            if (File.Exists(updpath + @"\updater.exe"))
-                                            {
-                                                File.Delete(updpath + @"\updater.exe");
-                                            }
-                                            if (Directory.Exists(updpath + @"\updater-temp"))
-                                            {
-                                                Common.Utils.DeleteDirectory(updpath + @"\updater-temp");
-                                            }
-                                            if (File.Exists(updpath + @"\atractool-rel.zip"))
-                                            {
-                                                File.Delete(updpath + @"\atractool-rel.zip");
-                                            }
-
-                                            File.Move(Directory.GetCurrentDirectory() + @"\res\updater.exe", updpath + @"\updater.exe");
-                                            string wtext;
-                                            switch (Common.Generic.ApplicationPortable)
-                                            {
-                                                case false:
-                                                    {
-                                                        wtext = Directory.GetCurrentDirectory() + "\r\nrelease";
-                                                    }
-                                                    break;
-                                                case true:
-                                                    {
-                                                        wtext = Directory.GetCurrentDirectory() + "\r\nportable";
-                                                    }
-                                                    break;
-                                            }
-                                            File.WriteAllText(updpath + @"\updater.txt", wtext);
-                                            File.Move(updpath + @"\updater.txt", updpath + @"\updater.dat");
-                                            if (File.Exists(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip"))
-                                            {
-                                                File.Move(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip", updpath + @"\atractool-rel.zip");
-                                            }
-
-                                            ProcessStartInfo pi = new()
-                                            {
-                                                FileName = updpath + @"\updater.exe",
-                                                Arguments = null,
-                                                UseShellExecute = true,
-                                                WindowStyle = ProcessWindowStyle.Normal,
-                                            };
-                                            Process.Start(pi);
-                                            Close();
+                                            StartDownloadedUpdate();
                                             return;
                                         }
                                         else
@@ -1572,12 +1272,9 @@ namespace ATRACTool_Reloaded
                 {
                     try
                     {
-                        string hv = null!;
-
-                        using Stream hcs = await Task.Run(() => Common.Network.GetWebStreamAsync(appUpdatechecker, Common.Network.GetUri("https://raw.githubusercontent.com/XyLe-GBP/ATRACTool-Reloaded/master/VERSIONINFO")));
-                        using StreamReader hsr = new(hcs);
-                        hv = await Task.Run(() => hsr.ReadToEndAsync());
-                        Common.Generic.GitHubLatestVersion = ExtractVersionInfo(hv);
+                        string? version = await ReadStartupUpdateVersionAsync();
+                        if (version == null) return;
+                        Common.Generic.GitHubLatestVersion = version;
                         DebugInfo($"[UpdateCheck] Latest version fetched. latest={Common.Generic.GitHubLatestVersion}");
 
                         FileVersionInfo ver = FileVersionInfo.GetVersionInfo(Application.ExecutablePath);
@@ -1587,7 +1284,8 @@ namespace ATRACTool_Reloaded
                             switch (CompareVersions(ver.FileVersion, Common.Generic.GitHubLatestVersion))
                             {
                                 case -1:
-                                    DialogResult dr = MessageBox.Show(Localization.LatestCaption + Common.Generic.GitHubLatestVersion + "\n" + Localization.CurrentCaption + ver.FileVersion + "\n" + Localization.UpdateConfirmCaption, Localization.MSGBoxConfirmCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                                    if (!await CanShowStartupUpdateAsync()) return;
+                                    DialogResult dr = MessageBox.Show(this, Localization.LatestCaption + Common.Generic.GitHubLatestVersion + "\n" + Localization.CurrentCaption + ver.FileVersion + "\n" + Localization.UpdateConfirmCaption, Localization.MSGBoxConfirmCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                                     if (dr == DialogResult.Yes)
                                     {
                                         using FormUpdateApplicationType fuat = new();
@@ -1610,7 +1308,7 @@ namespace ATRACTool_Reloaded
                                         Common.Generic.ProcessFlag = Constants.ProcessType.Update;
                                         Common.Generic.ProgressMax = 100;
                                         using FormProgress form = new();
-                                        form.ShowDialog();
+                                        form.ShowDialog(this);
 
                                         if (Common.Generic.Result == false)
                                         {
@@ -1618,52 +1316,7 @@ namespace ATRACTool_Reloaded
                                             MessageBox.Show(Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                             return;
                                         }
-                                        string updpath = Directory.GetCurrentDirectory()[..Directory.GetCurrentDirectory().LastIndexOf('\\')];
-
-                                        if (File.Exists(updpath + @"\updater.exe"))
-                                        {
-                                            File.Delete(updpath + @"\updater.exe");
-                                        }
-                                        if (Directory.Exists(updpath + @"\updater-temp"))
-                                        {
-                                            Common.Utils.DeleteDirectory(updpath + @"\updater-temp");
-                                        }
-                                        if (File.Exists(updpath + @"\atractool-rel.zip"))
-                                        {
-                                            File.Delete(updpath + @"\atractool-rel.zip");
-                                        }
-
-                                        File.Move(Directory.GetCurrentDirectory() + @"\res\updater.exe", updpath + @"\updater.exe");
-                                        string wtext;
-                                        switch (Common.Generic.ApplicationPortable)
-                                        {
-                                            case false:
-                                                {
-                                                    wtext = Directory.GetCurrentDirectory() + "\r\nrelease";
-                                                }
-                                                break;
-                                            case true:
-                                                {
-                                                    wtext = Directory.GetCurrentDirectory() + "\r\nportable";
-                                                }
-                                                break;
-                                        }
-                                        File.WriteAllText(updpath + @"\updater.txt", wtext);
-                                        File.Move(updpath + @"\updater.txt", updpath + @"\updater.dat");
-                                        if (File.Exists(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip"))
-                                        {
-                                            File.Move(Directory.GetCurrentDirectory() + @"\res\atractool-rel.zip", updpath + @"\atractool-rel.zip");
-                                        }
-
-                                        ProcessStartInfo pi = new()
-                                        {
-                                            FileName = updpath + @"\updater.exe",
-                                            Arguments = null,
-                                            UseShellExecute = true,
-                                            WindowStyle = ProcessWindowStyle.Normal,
-                                        };
-                                        Process.Start(pi);
-                                        Close();
+                                        StartDownloadedUpdate();
                                         return;
                                     }
                                     else
@@ -1818,7 +1471,6 @@ namespace ATRACTool_Reloaded
                 _ => "MiniDisc LP2 (ATRAC3)"
             };
             EncodeMethodIsATRAC(true);
-            ApplyUnsupportedEncodeLoopRestrictions();
 
             if (saveConfiguration)
             {
@@ -1853,10 +1505,8 @@ namespace ATRACTool_Reloaded
             groupBox_Loop.Enabled = false;
             if (FormLPC.FormLPCInstance is not null)
             {
-                FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
-                FormLPC.FormLPCInstance.checkBox_LoopEnable.Enabled = false;
+                FormLPC.FormLPCInstance.ApplyUnsupportedEncodeLoopUi();
                 FormLPC.FormLPCInstance.CautionLabel = EncodePreviewCautionCaption;
-                FormLPC.FormLPCInstance.RefreshLoopStateFromGeneric();
             }
         }
 
@@ -1981,12 +1631,12 @@ namespace ATRACTool_Reloaded
                 {
                     if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
                     {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
+                        FormLPC.FormLPCInstance.SetLoopPreviewChecked(false);
                         FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3/ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
                     }
                     else
                     {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
+                        FormLPC.FormLPCInstance.SetLoopPreviewChecked(false);
                         FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
                     }
                 }
@@ -1998,7 +1648,7 @@ namespace ATRACTool_Reloaded
                 {
                     if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
                     {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
+                        FormLPC.FormLPCInstance.SetLoopPreviewChecked(false);
                         FormLPC.FormLPCInstance.CautionLabel = "[ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
                     }
                     else
@@ -2027,12 +1677,12 @@ namespace ATRACTool_Reloaded
                 {
                     if (Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound)
                     {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
+                        FormLPC.FormLPCInstance.SetLoopPreviewChecked(false);
                         FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3/ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
                     }
                     else
                     {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
+                        FormLPC.FormLPCInstance.SetLoopPreviewChecked(false);
                         FormLPC.FormLPCInstance.CautionLabel = "[ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
                     }
                 }
@@ -2044,7 +1694,7 @@ namespace ATRACTool_Reloaded
                 {
                     if (Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound)
                     {
-                        FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = false;
+                        FormLPC.FormLPCInstance.SetLoopPreviewChecked(false);
                         FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
                     }
                     else
@@ -2076,7 +1726,19 @@ namespace ATRACTool_Reloaded
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void Button_Decode_Click(object sender, EventArgs e)
+        private void Button_Decode_Click(object sender, EventArgs e) => RunFileConversion(DecodeSelection);
+
+        private void RunFileConversion(Action convert)
+        {
+            try { convert(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+            {
+                ShowConversionError(ex);
+                ResetStatus();
+            }
+        }
+
+        private void DecodeSelection()
         {
             Config.Load(xmlpath);
 
@@ -2111,11 +1773,7 @@ namespace ATRACTool_Reloaded
                     };
                     if (sfd.ShowDialog() == DialogResult.OK)
                     {
-                        if (File.Exists(sfd.FileName))
-                        {
-                            File.Delete(sfd.FileName);
-                        }
-                        File.Move(Generic.pATRACOpenFilePaths[0], sfd.FileName);
+                        PublishConvertedFile(Generic.pATRACOpenFilePaths[0], sfd.FileName);
                         if (File.Exists(sfd.FileName))
                         {
                             MessageBox.Show(this, Localization.DecodeSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -2147,109 +1805,8 @@ namespace ATRACTool_Reloaded
                     };
                     if (fbd.ShowDialog() == DialogResult.OK)
                     {
-                        int AcceptFile = 0, ErrorFile = 0;
-                        if (Directory.GetFiles(fbd.SelectedPath, "*", SearchOption.AllDirectories).Length != 0)
-                        {
-                            DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                            if (dr == DialogResult.Yes)
-                            {
-                                try
-                                {
-                                    if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                    {
-                                        // フォルダ自体は残す。中身だけ削除を試みる。
-                                        // ロックされているものは残るが、後続で別名出力するので問題なし。
-                                        Common.Utils.TryDeleteDirectoryContents(fbd.SelectedPath);
-                                        Directory.CreateDirectory(fbd.SelectedPath); // 既にあってもOK
-                                    }
-                                    else
-                                    {
-                                        // フォルダ自体は残す。中身だけ削除を試みる。
-                                        // ロックされているものは残るが、後続で別名出力するので問題なし。
-                                        Common.Utils.TryDeleteDirectoryContents(fbd.SelectedPath);
-                                        Directory.CreateDirectory(fbd.SelectedPath); // 既にあってもOK
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    FormMain.DebugError("Exception occured: " + ex);
-                                    return;
-                                }
-                            }
-                            else
-                            {
-                                return;
-                            }
-                        }
-                        uint count = 0, fcount = 1;
-                        foreach (var file in Generic.pATRACOpenFilePaths)
-                        {
-                            if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                            {
-                                InputJob job = Generic.InputJobs[(int)count];
-                                string destinationDirectory = Utils.GetSafeNestedOutputDirectory(fbd.SelectedPath, job);
-                                string destinationPath = Path.Combine(
-                                    destinationDirectory,
-                                    Path.GetFileNameWithoutExtension(job.OriginPath) + ".wav");
-
-                                try
-                                {
-                                    Directory.CreateDirectory(destinationDirectory);
-                                    File.Move(file, destinationPath, overwrite: true);
-                                    if (File.Exists(destinationPath) && new FileInfo(destinationPath).Length > 0)
-                                        AcceptFile++;
-                                    else
-                                        ErrorFile++;
-                                }
-                                catch (Exception ex)
-                                {
-                                    DebugError($"[Decode] Failed to preserve nested playback output. output={destinationPath}, error={ex}");
-                                    ErrorFile++;
-                                }
-
-                                count++;
-                                continue;
-                            }
-                            else
-                            {
-                                FileInfo fi = new(Generic.InputJobs[(int)count].OriginPath);
-
-                                if (File.Exists(fbd.SelectedPath + @"\" + fi.Name.Replace(fi.Extension, ".wav")))
-                                {
-                                    File.Move(file, fbd.SelectedPath + @"\" + fi.Name.Replace(fi.Extension, "(" + fcount + ").wav"));
-
-                                    if (File.Exists(fbd.SelectedPath + @"\" + fi.Name.Replace(fi.Extension, "(" + fcount + ").wav")))
-                                    {
-                                        AcceptFile++;
-                                        fcount++;
-                                        continue;
-                                    }
-                                    else
-                                    {
-                                        ErrorFile++;
-                                        continue;
-                                    }
-                                }
-                                else
-                                {
-                                    File.Move(file, fbd.SelectedPath + @"\" + fi.Name.Replace(fi.Extension, ".wav"));
-
-                                    if (File.Exists(fbd.SelectedPath + @"\" + fi.Name.Replace(fi.Extension, ".wav")))
-                                    {
-                                        AcceptFile++;
-                                        continue;
-                                    }
-                                    else
-                                    {
-                                        ErrorFile++;
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-                        MessageBox.Show(this, string.Format(Localization.DecodeSuccessCaption + "\nSuccess: {0} Files\nError: {1} Files", AcceptFile, ErrorFile), Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        Utils.ShowFolder(fbd.SelectedPath, Utils.GetBool("ShowFolder", true));
-                        ResetStatus();
+                        Generic.FolderSavePath = fbd.SelectedPath;
+                        MoveDecodedTempOutputsToFolder(Generic.pATRACOpenFilePaths);
                         return;
                     }
                     else // Cancelled
@@ -2282,8 +1839,7 @@ namespace ATRACTool_Reloaded
 
             if (HasNus3BankInputs())
             {
-                int nus3ExtractableCount = GetNus3BankExtractableToneCount();
-                int nus3WavOutputCount = GetNus3BankAtracToneCount();
+                var (nus3ExtractableCount, nus3WavOutputCount) = GetNus3BankToneCounts();
                 if (nus3ExtractableCount <= 0 && nus3WavOutputCount <= 0)
                 {
                     MessageBox.Show(this, "No decodable RIFF/WAVE PCM, ATRAC3, ATRAC9, or IVAG subfiles were found in the selected NUS3/NUB2 file(s).", Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -2338,14 +1894,12 @@ namespace ATRACTool_Reloaded
                                             }
                                         }
 
-                                        Utils.CheckExistsFile(Config.Entry["Save_Isfolder"].Value + @"\" + suffix + @"\" + fi.Name.Replace(fi.Extension, "") + ".wav");
                                         Generic.SavePath = Config.Entry["Save_Isfolder"].Value + @"\" + suffix + @"\" + fi.Name.Replace(fi.Extension, "") + ".wav";
                                         Generic.ProgressMax = 1;
                                         break;
                                     }
                                 case false:
                                     {
-                                        Utils.CheckExistsFile(Config.Entry["Save_Isfolder"].Value + @"\" + fi.Name.Replace(fi.Extension, "") + ".wav");
                                         Generic.SavePath = Config.Entry["Save_Isfolder"].Value + @"\" + fi.Name.Replace(fi.Extension, "") + ".wav";
                                         Generic.ProgressMax = 1;
                                         break;
@@ -2405,52 +1959,12 @@ namespace ATRACTool_Reloaded
                                         }
 
                                         Generic.FolderSavePath = Config.Entry["Save_Isfolder"].Value + @"\" + suffix;
-                                        if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                        {
-                                            DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                            if (dr == DialogResult.Yes)
-                                            {
-                                                if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                                {
-                                                    Common.Utils.DeleteDirectory(Common.Generic.FolderSavePath);
-                                                    Directory.CreateDirectory(Common.Generic.FolderSavePath);
-                                                }
-                                                else
-                                                {
-                                                    Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                                }
-                                            }
-                                            else
-                                            {
-                                                return;
-                                            }
-                                        }
                                         Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
                                         break;
                                     }
                                 case false:
                                     {
                                         Generic.FolderSavePath = Config.Entry["Save_Isfolder"].Value;
-                                        if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                        {
-                                            DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                            if (dr == DialogResult.Yes)
-                                            {
-                                                if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                                {
-                                                    Common.Utils.DeleteDirectory(Common.Generic.FolderSavePath);
-                                                    Directory.CreateDirectory(Common.Generic.FolderSavePath);
-                                                }
-                                                else
-                                                {
-                                                    Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                                }
-                                            }
-                                            else
-                                            {
-                                                return;
-                                            }
-                                        }
                                         Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
                                         break;
                                     }
@@ -2468,26 +1982,6 @@ namespace ATRACTool_Reloaded
                             if (fbd.ShowDialog() == DialogResult.OK)
                             {
                                 Common.Generic.FolderSavePath = fbd.SelectedPath;
-                                if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                {
-                                    DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                    if (dr == DialogResult.Yes)
-                                    {
-                                        if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                        {
-                                            Common.Utils.DeleteDirectory(Common.Generic.FolderSavePath);
-                                            Directory.CreateDirectory(Common.Generic.FolderSavePath);
-                                        }
-                                        else
-                                        {
-                                            Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        return;
-                                    }
-                                }
                                 Common.Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
                             }
                             else // Cancelled
@@ -2503,14 +1997,13 @@ namespace ATRACTool_Reloaded
 
             Common.Generic.ProcessFlag = Constants.ProcessType.Decode;
 
-            Form formProgress = new FormProgress();
-            formProgress.ShowDialog();
+            FormProgress formProgress = new FormProgress();
+            formProgress.ShowDialog(this);
             formProgress.Dispose();
 
-            if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested) // 中断
+            if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
             {
-                Common.Generic.cts.Dispose();
-                MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ShowConversionFailure(encoding: false);
                 Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
                 ResetStatus();
                 return;
@@ -2543,11 +2036,7 @@ namespace ATRACTool_Reloaded
                     Common.Generic.cts.Dispose();
                     if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
                     {
-                        if (File.Exists(Common.Generic.SavePath))
-                        {
-                            File.Delete(Common.Generic.SavePath);
-                        }
-                        File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name, Common.Generic.SavePath);
+                        PublishConvertedFile(Path.Combine(Directory.GetCurrentDirectory(), "_temp", fi.Name), fi.FullName);
                         if (File.Exists(Common.Generic.SavePath))
                         {
                             if (fi.Length != 0) // OK
@@ -2592,7 +2081,7 @@ namespace ATRACTool_Reloaded
             }
         }
 
-        private void MoveDecodedTempOutputsToFolder()
+        private void MoveDecodedTempOutputsToFolder(string[]? previewFiles = null)
         {
             string tempDirectory = Path.Combine(Directory.GetCurrentDirectory(), "_temp");
             bool preserveFolders = Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder;
@@ -2612,7 +2101,10 @@ namespace ATRACTool_Reloaded
                         RelativePath = Path.GetFileName(inputPath),
                         DisplayName = Path.GetFileName(inputPath)
                     };
-                string tempOutput = Utils.MakeTempUniquePath(tempDirectory, job.OriginPath, i, ".wav");
+                string extension = previewFiles != null && !Generic.IsWalkmanOmaInput ? ".ata" : ".wav";
+                string tempOutput = Utils.MakeTempUniquePath(tempDirectory, job.OriginPath, i, extension);
+                if (previewFiles != null && previewFiles.Length == Generic.OpenFilePaths.Length)
+                    tempOutput = previewFiles[i];
 
                 if (!File.Exists(tempOutput) || new FileInfo(tempOutput).Length == 0)
                 {
@@ -2631,8 +2123,8 @@ namespace ATRACTool_Reloaded
                     string desiredPath = Path.Combine(
                         destinationDirectory,
                         Path.GetFileNameWithoutExtension(job.OriginPath) + ".wav");
-                    string destinationPath = preserveFolders ? desiredPath : Utils.MakeNonCollidingPath(desiredPath);
-                    File.Move(tempOutput, destinationPath, overwrite: preserveFolders);
+                    string destinationPath = Utils.MakeNonCollidingPath(desiredPath);
+                    File.Move(tempOutput, destinationPath);
 
                     if (File.Exists(destinationPath) && new FileInfo(destinationPath).Length > 0)
                         accepted++;
@@ -2670,8 +2162,11 @@ namespace ATRACTool_Reloaded
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void Button_Encode_Click(object sender, EventArgs e)
+        private void Button_Encode_Click(object sender, EventArgs e) => RunFileConversion(EncodeSelection);
+
+        private void EncodeSelection()
         {
+            if (Generic.OpenFilePaths.Any(AtracPcmPipeline.IsDsd) && !FfmpegUi.EnsureAvailable(this)) return;
             Config.Load(xmlpath);
             bool lpc = bool.Parse(Config.Entry["LPC_Create"].Value);
             bool manual = bool.Parse(Config.Entry["Save_IsManual"].Value);
@@ -2726,21 +2221,23 @@ namespace ATRACTool_Reloaded
                     if (atracencsource && Generic.IsATRAC)
                     {
                         uint error = 0;
-                        string ct = Utils.SFDRandomNumber();
-                        Directory.CreateDirectory(Directory.GetCurrentDirectory() + @"\_ATRACEnc" + ct);
-                        Generic.ATRACEncodeSourceTempPath = Directory.GetCurrentDirectory() + @"\_ATRACEnc" + ct;
+                        Generic.ATRACEncodeSourceTempPath = Directory.CreateDirectory(
+                            Path.Combine(Directory.GetCurrentDirectory(), "_ATRACEnc" + Utils.SFDRandomNumber())).FullName;
 
-                        List<string> list = [];
+                        var jobsByPath = IndexAtracEncodeSourceJobs();
+                        var paths = new string[Generic.pATRACOpenFilePaths.Length];
                         for (int i = 0; i < Generic.pATRACOpenFilePaths.Length; i++)
                         {
                             string path = Generic.pATRACOpenFilePaths[i];
-                            FileInfo fi = new(path);
-                            string workPath = Path.Combine(Generic.ATRACEncodeSourceTempPath, Path.ChangeExtension(fi.Name, ".wav"));
+                            string workPath = Path.Combine(Generic.ATRACEncodeSourceTempPath, Path.ChangeExtension(Path.GetFileName(path), ".wav"));
                             File.Move(path, workPath);
                             if (File.Exists(workPath))
                             {
-                                list.Add(workPath);
-                                SyncAtracEncodeSourceWorkPath(path, workPath, i);
+                                paths[i] = workPath;
+                                if (jobsByPath.TryGetValue(path, out var job))
+                                    job.WorkPath = workPath;
+                                else if (i < Generic.InputJobs.Count)
+                                    Generic.InputJobs[i].WorkPath = workPath;
                             }
                             else
                             {
@@ -2752,7 +2249,7 @@ namespace ATRACTool_Reloaded
                             MessageBox.Show(this, string.Format(Localization.UnExpectedCaption, "File move failed. [" + error + " Files]"), Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
                             return;
                         }
-                        Generic.pATRACOpenFilePaths = list.ToArray();
+                        Generic.pATRACOpenFilePaths = paths;
                     }
                     Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
 
@@ -2886,7 +2383,6 @@ namespace ATRACTool_Reloaded
                                             case 0:
                                                 {
                                                     string ext = Generic.IsMiniDisc && Generic.MiniDiscEncodeMode == Constants.MiniDiscMode.SP ? ".aea" : ".at3";
-                                                    Utils.CheckExistsFile(Config.Entry["Save_Isfolder"].Value + @"\" + suffix + @"\" + fi.Name.Replace(fi.Extension, "") + ext);
                                                     Generic.SavePath = Config.Entry["Save_Isfolder"].Value + @"\" + suffix + @"\" + fi.Name.Replace(fi.Extension, "") + ext;
                                                 }
                                                 Generic.ProgressMax = 1;
@@ -2894,7 +2390,6 @@ namespace ATRACTool_Reloaded
                                             case 1:
                                                 {
                                                     string ext = Generic.Nus3BankEncodeOutput ? ".nus3bank" : ".at9";
-                                                    Utils.CheckExistsFile(Config.Entry["Save_Isfolder"].Value + @"\" + suffix + @"\" + fi.Name.Replace(fi.Extension, "") + ext);
                                                     Generic.SavePath = Config.Entry["Save_Isfolder"].Value + @"\" + suffix + @"\" + fi.Name.Replace(fi.Extension, "") + ext;
                                                     Generic.ProgressMax = 1;
                                                     break;
@@ -2906,7 +2401,6 @@ namespace ATRACTool_Reloaded
                                                         Config.Entry["Save_Isfolder"].Value,
                                                         suffix,
                                                         Path.GetFileNameWithoutExtension(fi.Name) + ext);
-                                                    Utils.CheckExistsFile(outputPath);
                                                     Generic.SavePath = outputPath;
                                                     Generic.ProgressMax = 1;
                                                     break;
@@ -2921,7 +2415,6 @@ namespace ATRACTool_Reloaded
                                             case 0:
                                                 {
                                                     string ext = Generic.IsMiniDisc && Generic.MiniDiscEncodeMode == Constants.MiniDiscMode.SP ? ".aea" : ".at3";
-                                                    Utils.CheckExistsFile(Config.Entry["Save_Isfolder"].Value + @"\" + fi.Name.Replace(fi.Extension, "") + ext);
                                                     Generic.SavePath = Config.Entry["Save_Isfolder"].Value + @"\" + fi.Name.Replace(fi.Extension, "") + ext;
                                                 }
                                                 Generic.ProgressMax = 1;
@@ -2929,7 +2422,6 @@ namespace ATRACTool_Reloaded
                                             case 1:
                                                 {
                                                     string ext = Generic.Nus3BankEncodeOutput ? ".nus3bank" : ".at9";
-                                                    Utils.CheckExistsFile(Config.Entry["Save_Isfolder"].Value + @"\" + fi.Name.Replace(fi.Extension, "") + ext);
                                                     Generic.SavePath = Config.Entry["Save_Isfolder"].Value + @"\" + fi.Name.Replace(fi.Extension, "") + ext;
                                                     Generic.ProgressMax = 1;
                                                     break;
@@ -2939,7 +2431,6 @@ namespace ATRACTool_Reloaded
                                                     string outputPath = Path.Combine(
                                                         Config.Entry["Save_Isfolder"].Value,
                                                         Path.GetFileNameWithoutExtension(fi.Name) + Generic.WalkmanMultiConvExt);
-                                                    Utils.CheckExistsFile(outputPath);
                                                     Generic.SavePath = outputPath;
                                                     Generic.ProgressMax = 1;
                                                     break;
@@ -2979,26 +2470,6 @@ namespace ATRACTool_Reloaded
                             if (fbd.ShowDialog() == DialogResult.OK)
                             {
                                 Common.Generic.FolderSavePath = fbd.SelectedPath;
-                                if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0 || Directory.GetDirectories(Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                {
-                                    DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                    if (dr == DialogResult.Yes)
-                                    {
-                                        if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                        {
-                                            Common.Utils.DeleteDirectory(Common.Generic.FolderSavePath);
-                                            Directory.CreateDirectory(Common.Generic.FolderSavePath);
-                                        }
-                                        else
-                                        {
-                                            Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        return;
-                                    }
-                                }
 
                                 if (Generic.ATRACFlag == 2) // Walkman
                                 {
@@ -3043,52 +2514,12 @@ namespace ATRACTool_Reloaded
                                         }
 
                                         Generic.FolderSavePath = Config.Entry["Save_Isfolder"].Value + @"\" + suffix;
-                                        if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0 || Directory.GetDirectories(Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                        {
-                                            DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                            if (dr == DialogResult.Yes)
-                                            {
-                                                if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                                {
-                                                    Common.Utils.DeleteDirectory(Common.Generic.FolderSavePath);
-                                                    Directory.CreateDirectory(Common.Generic.FolderSavePath);
-                                                }
-                                                else
-                                                {
-                                                    Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                                }
-                                            }
-                                            else
-                                            {
-                                                return;
-                                            }
-                                        }
                                         Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
                                         break;
                                     }
                                 case false:
                                     {
                                         Generic.FolderSavePath = Config.Entry["Save_Isfolder"].Value;
-                                        if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0 || Directory.GetDirectories(Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                        {
-                                            DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                            if (dr == DialogResult.Yes)
-                                            {
-                                                if (Utils.GetBool("Save_NestFolderSource", false) && Generic.IsLoadFolder)
-                                                {
-                                                    Common.Utils.DeleteDirectory(Common.Generic.FolderSavePath);
-                                                    Directory.CreateDirectory(Common.Generic.FolderSavePath);
-                                                }
-                                                else
-                                                {
-                                                    Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                                }
-                                            }
-                                            else
-                                            {
-                                                return;
-                                            }
-                                        }
                                         Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
                                         break;
                                     }
@@ -3100,8 +2531,8 @@ namespace ATRACTool_Reloaded
 
                     Common.Generic.ProcessFlag = Constants.ProcessType.Encode;
 
-                    Form formProgress = new FormProgress();
-                    formProgress.ShowDialog();
+                    FormProgress formProgress = new FormProgress();
+                    formProgress.ShowDialog(this);
                     formProgress.Dispose();
 
                     if (Common.Generic.lpcreatev2 != false)
@@ -3119,8 +2550,7 @@ namespace ATRACTool_Reloaded
 
                     if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
                     {
-                        Common.Generic.cts.Dispose();
-                        MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        ShowConversionFailure(encoding: true);
                         Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
                         ResetStatus();
                         return;
@@ -3133,11 +2563,7 @@ namespace ATRACTool_Reloaded
                             Common.Generic.cts.Dispose();
                             if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
                             {
-                                if (File.Exists(Common.Generic.SavePath))
-                                {
-                                    File.Delete(Common.Generic.SavePath);
-                                }
-                                File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name, Common.Generic.SavePath);
+                                PublishConvertedFile(Path.Combine(Directory.GetCurrentDirectory(), "_temp", fi.Name), fi.FullName);
                                 if (File.Exists(Common.Generic.SavePath))
                                 {
                                     if (fi.Length != 0) // OK
@@ -3192,10 +2618,7 @@ namespace ATRACTool_Reloaded
                                     if (!string.IsNullOrWhiteSpace(destDir) && !Directory.Exists(destDir))
                                         Directory.CreateDirectory(destDir);
 
-                                    if (File.Exists(Common.Generic.SavePath))
-                                        File.Delete(Common.Generic.SavePath);
-
-                                    File.Move(tempOut, Common.Generic.SavePath);
+                                    PublishConvertedFile(tempOut, fi.FullName);
                                     if (File.Exists(Common.Generic.SavePath) && new FileInfo(Common.Generic.SavePath).Length > 0)
                                     {
                                         Common.Utils.DeleteDirectoryFiles(tempDir);
@@ -3204,12 +2627,10 @@ namespace ATRACTool_Reloaded
                                         ResetStatus();
                                         return;
                                     }
-
-                                    if (File.Exists(Common.Generic.SavePath))
-                                        File.Delete(Common.Generic.SavePath);
                                 }
-                                catch
+                                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
                                 {
+                                    DebugError($"[Encode] Bank output failed: {ex}");
                                 }
 
                                 Common.Utils.DeleteDirectoryFiles(tempDir);
@@ -3262,10 +2683,6 @@ namespace ATRACTool_Reloaded
 
                                     try
                                     {
-                                        // 既存があれば上書きしたいなら削除（MakeUniqueDestPath 方式なら通常不要だが安全のため）
-                                        if (File.Exists(destPath))
-                                            File.Delete(destPath);
-
                                         File.Move(tempOut, destPath);
 
                                         // 0 byte は失敗扱いで削除
@@ -3335,7 +2752,7 @@ namespace ATRACTool_Reloaded
                                         i,
                                         Common.Generic.ATRACExt);
 
-                                    if (!File.Exists(tempOut))
+                                    if (!File.Exists(tempOut) || new FileInfo(tempOut).Length == 0)
                                     {
                                         // ここで見つからないなら、FormProgress で使っている outPath 規則と不一致
                                         Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
@@ -3352,24 +2769,14 @@ namespace ATRACTool_Reloaded
                                     // 同名衝突時は連番
                                     destOut = Common.Utils.MakeNonCollidingPath(destOut);
 
-                                    if (File.Exists(destOut))
-                                        File.Delete(destOut);
-
                                     File.Move(tempOut, destOut);
-
-                                    // 0byte の失敗ファイルは削除
-                                    var fi2 = new FileInfo(destOut);
-                                    if (fi2.Length == 0)
-                                    {
-                                        File.Delete(destOut);
-                                    }
                                 }
 
                                 // ここまで来たら成功扱い
                                 Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
                                 MessageBox.Show(this, Localization.EncodeSuccessCaption, Localization.MSGBoxSuccessCaption,
                                     MessageBoxButtons.OK, MessageBoxIcon.Information);
-                                Utils.ShowFolder(Common.Generic.FolderSavePath, bool.Parse(Config.Entry["ShowFolder"].Value));
+                                Utils.ShowFolder(Common.Generic.FolderSavePath, Utils.GetBool("ShowFolder", true));
                                 ResetStatus();
                                 return;
                             }
@@ -3394,23 +2801,9 @@ namespace ATRACTool_Reloaded
         /// <param name="e"></param>
         private void PreferencesMToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            bool oldSSValue = bool.Parse(Config.Entry["SmoothSamples"].Value);
-            uint oldPlaybackValue = uint.Parse(Config.Entry["LPCPlaybackMethod"].Value);
-            uint oldMPlaybackValue = uint.Parse(Config.Entry["LPCMultipleStreamPlaybackMethod"].Value);
-            bool oldAlwaysWASAPIorASIOPlaybackValue = bool.Parse(Config.Entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value);
-            uint oldDSBuffer = uint.Parse(Config.Entry["DirectSoundBuffers"].Value);
-            uint oldDSBufferVal = uint.Parse(Config.Entry["DirectSoundBuffersValue"].Value);
-            uint oldDSLatency = uint.Parse(Config.Entry["DirectSoundLatency"].Value);
-            uint oldDSLatencyVal = uint.Parse(Config.Entry["DirectSoundLatencyValue"].Value);
-            uint oldWASAPISLatency = uint.Parse(Config.Entry["WASAPILatencyShared"].Value);
-            uint oldWASAPISLatencyVal = uint.Parse(Config.Entry["WASAPILatencySharedValue"].Value);
-            uint oldWASAPIELatency = uint.Parse(Config.Entry["WASAPILatencyExclusived"].Value);
-            uint oldWASAPIELatencyVal = uint.Parse(Config.Entry["WASAPILatencyExclusivedValue"].Value);
-            uint oldThreadCount = uint.Parse(Config.Entry["PlaybackThreadCount"].Value);
-            bool oldParallelUseVal = bool.Parse(Config.Entry["UseParallelMethod"].Value);
-
-            using Form FSS = new FormPreferencesSettings();
-            FSS.ShowDialog();
+            var previous = ReadPlaybackSettings();
+            using var preferences = new FormPreferencesSettings();
+            preferences.ShowDialog(this);
 
             if (Generic.IsConfigError)
             {
@@ -3422,95 +2815,22 @@ namespace ATRACTool_Reloaded
 
             UpdateConversionButtonText();
 
-            if (oldSSValue != bool.Parse(Config.Entry["SmoothSamples"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldPlaybackValue != uint.Parse(Config.Entry["LPCPlaybackMethod"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldMPlaybackValue != uint.Parse(Config.Entry["LPCMultipleStreamPlaybackMethod"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldAlwaysWASAPIorASIOPlaybackValue != bool.Parse(Config.Entry["LPCMultipleStreamAlwaysWASAPIorASIO"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldDSBuffer != uint.Parse(Config.Entry["DirectSoundBuffers"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldDSBufferVal != uint.Parse(Config.Entry["DirectSoundBuffersValue"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldDSLatency != uint.Parse(Config.Entry["DirectSoundLatency"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldDSLatencyVal != uint.Parse(Config.Entry["DirectSoundLatencyValue"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldWASAPISLatency != uint.Parse(Config.Entry["WASAPILatencyShared"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldWASAPISLatencyVal != uint.Parse(Config.Entry["WASAPILatencySharedValue"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldWASAPIELatency != uint.Parse(Config.Entry["WASAPILatencyExclusived"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldWASAPIELatencyVal != uint.Parse(Config.Entry["WASAPILatencyExclusivedValue"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldThreadCount != uint.Parse(Config.Entry["PlaybackThreadCount"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else if (oldParallelUseVal != bool.Parse(Config.Entry["UseParallelMethod"].Value))
-            {
-                ActivateOrDeactivateLPC(false);
-                ActivateOrDeactivateLPC(true);
-                CheckLPCException();
-            }
-            else
-            {
-                return;
-            }
+            if (Generic.OpenFilePaths == null || previous == ReadPlaybackSettings()) return;
+            ActivateOrDeactivateLPC(false);
+            ActivateOrDeactivateLPC(true);
+            CheckLPCException();
         }
+
+        // Compare typed values so formatting differences never restart playback.
+        private static (bool Smooth, int Method, int MultiMethod, bool ForceMulti,
+            int BuffersIndex, int Buffers, int LatencyIndex, int Latency,
+            int SharedIndex, int Shared, int ExclusiveIndex, int Exclusive) ReadPlaybackSettings() =>
+            (Utils.GetBool("SmoothSamples"), Utils.GetInt("LPCPlaybackMethod"),
+             Utils.GetInt("LPCMultipleStreamPlaybackMethod"), Utils.GetBool("LPCMultipleStreamAlwaysWASAPIorASIO", true),
+             Utils.GetInt("DirectSoundBuffers"), Utils.GetInt("DirectSoundBuffersValue"),
+             Utils.GetInt("DirectSoundLatency"), Utils.GetInt("DirectSoundLatencyValue"),
+             Utils.GetInt("WASAPILatencyShared"), Utils.GetInt("WASAPILatencySharedValue"),
+             Utils.GetInt("WASAPILatencyExclusived"), Utils.GetInt("WASAPILatencyExclusivedValue"));
 
         /// <summary>
         /// ファイルを読み込んだ際のボタン等の動作
@@ -3538,24 +2858,9 @@ namespace ATRACTool_Reloaded
             return ext == ".AT3" || ext == ".AT9" || ext == ".AEA" || ext == ".OMA" || ext == ".NUS3BANK" || ext == ".NUB2";
         }
 
-        private void PrepareMiniDiscAtrac1Format()
-        {
-            Generic.ReadedATRACFlag = -1;
-            ClearLoadedLoopState();
-            label_Formattxt.Text = "ATRAC1 / MiniDisc SP";
-            FormatSorter(false, false, true);
-            groupBox_Loop.Enabled = false;
-        }
 
-        private void PrepareWalkmanOmaFormat()
-        {
-            Generic.ReadedATRACFlag = -1;
-            ClearLoadedLoopState();
-            label_Formattxt.Text = Localization.ResourceManager.GetString("WalkmanOmaFormatCaption")
-                ?? "OpenMG Audio / Walkman";
-            FormatSorter(false, false, false, true);
-            groupBox_Loop.Enabled = false;
-        }
+
+
 
         private void ClearLoadedLoopState()
         {
@@ -3567,10 +2872,9 @@ namespace ATRACTool_Reloaded
         private void ReadSingleAtracMetadataForLoad(string path, sbyte atracFlag)
         {
             Generic.ReadedATRACFlag = atracFlag;
-            Generic.ATRACMetadataBuffers = new int[3];
             ClearLoadedLoopState();
 
-            if (!CanReadAtracMetadataSafely(path) || !Utils.ReadMetadatas(path, Generic.ATRACMetadataBuffers))
+            if (!Utils.ReadMetadatas(path, Generic.ATRACMetadataBuffers))
             {
                 DebugWarn($"[ATRAC] Metadata read skipped or failed. path={path}");
                 return;
@@ -3590,20 +2894,18 @@ namespace ATRACTool_Reloaded
         private void ReadMultipleAtracMetadataForLoad(string[] paths, sbyte atracFlag)
         {
             Generic.ReadedATRACFlag = atracFlag;
-            Generic.ATRACMultiMetadataBuffer = new int[paths.Length, 3];
-            Generic.MultipleLoopStarts = new int[paths.Length];
-            Generic.MultipleLoopEnds = new int[paths.Length];
-            Generic.MultipleFilesLoopOKFlags = new bool[paths.Length];
             ClearLoadedLoopState();
 
+            // OpenLegacyInputFiles already allocated the per-file arrays for this selection.
+            int[] metadata = new int[3];
+            int[] loop = new int[2];
             int[] firstLoop = new int[2];
             bool hasFirstLoop = false;
 
             for (int i = 0; i < paths.Length; i++)
             {
                 string path = paths[i];
-                int[] metadata = new int[3];
-                if (!CanReadAtracMetadataSafely(path) || !Utils.ReadMetadatas(path, metadata))
+                if (!Utils.ReadMetadatas(path, metadata))
                 {
                     DebugWarn($"[ATRAC] Metadata read skipped or failed. index={i}, path={path}");
                     continue;
@@ -3613,7 +2915,6 @@ namespace ATRACTool_Reloaded
                 Generic.ATRACMultiMetadataBuffer[i, 1] = metadata[1];
                 Generic.ATRACMultiMetadataBuffer[i, 2] = metadata[2];
 
-                int[] loop = new int[2];
                 if (!Utils.GetATRACLooped(metadata, loop))
                     continue;
 
@@ -3669,41 +2970,24 @@ namespace ATRACTool_Reloaded
             DebugInfo($"[ATRAC] A loop-compatible encoding method was selected automatically. atracFlag={atracFlag}");
         }
 
-        private static bool CanReadAtracMetadataSafely(string path)
-        {
-            try
-            {
-                if (!File.Exists(path) || new FileInfo(path).Length < 0x98)
-                    return false;
-
-                Span<byte> header = stackalloc byte[12];
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                return fs.Read(header) == header.Length &&
-                    header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
-                    header[8] == (byte)'W' && header[9] == (byte)'A' && header[10] == (byte)'V' && header[11] == (byte)'E';
-            }
-            catch
-            {
-                return false;
-            }
-        }
         private static bool HasNus3BankInputs()
         {
             return Generic.OpenFilePaths != null && Generic.OpenFilePaths.Any(Nus3BankFile.HasNus3BankExtension);
         }
 
-        private static int GetNus3BankAtracToneCount()
+        private static (int Extractable, int Decodable) GetNus3BankToneCounts()
         {
             if (Generic.OpenFilePaths == null)
-                return 0;
+                return (0, 0);
 
-            int count = 0;
+            int extractable = 0, decodable = 0;
             foreach (string path in Generic.OpenFilePaths.Where(Nus3BankFile.HasNus3BankExtension))
             {
                 try
                 {
                     using Nus3BankFile bank = Nus3BankFile.Load(path);
-                    count += bank.DecodableWaveToneCount;
+                    extractable += bank.ExtractableToneCount;
+                    decodable += bank.DecodableWaveToneCount;
                 }
                 catch (Exception ex)
                 {
@@ -3711,34 +2995,18 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            return count;
+            return (extractable, decodable);
         }
 
-        private static int GetNus3BankExtractableToneCount()
+        private int ApplyNus3BankLoopStateToUi(string firstPath)
         {
-            if (Generic.OpenFilePaths == null)
-                return 0;
-
-            int count = 0;
-            foreach (string path in Generic.OpenFilePaths.Where(Nus3BankFile.HasNus3BankExtension))
+            var loopStates = ReadNus3BankLoopStates(firstPath, out var primaryCodec);
+            Generic.ReadedATRACFlag = primaryCodec switch
             {
-                try
-                {
-                    using Nus3BankFile bank = Nus3BankFile.Load(path);
-                    count += bank.ExtractableToneCount;
-                }
-                catch (Exception ex)
-                {
-                    DebugWarn("NUS3/NUB2 parse failed: " + path + " / " + ex.Message);
-                }
-            }
-
-            return count;
-        }
-
-        private void ApplyNus3BankLoopStateToUi()
-        {
-            List<(int Start, int End, bool IsLoopOk, int SampleRate)> loopStates = ReadNus3BankLoopStates();
+                Nus3SubfileCodec.Atrac3 => 0,
+                Nus3SubfileCodec.Atrac9 => 1,
+                _ => -1,
+            };
             int length = Math.Max(loopStates.Count, 1);
 
             Generic.MultipleLoopStarts = new int[length];
@@ -3772,10 +3040,13 @@ namespace ATRACTool_Reloaded
                 textBox_LoopEnd.Text = string.Empty;
                 DebugWarn("NUS3/NUB2 loop state not found.");
             }
+            return loopStates.Count;
         }
 
-        private static List<(int Start, int End, bool IsLoopOk, int SampleRate)> ReadNus3BankLoopStates()
+        private static List<(int Start, int End, bool IsLoopOk, int SampleRate)> ReadNus3BankLoopStates(
+            string firstPath, out Nus3SubfileCodec primaryCodec)
         {
+            primaryCodec = Nus3SubfileCodec.Unknown;
             var states = new List<(int Start, int End, bool IsLoopOk, int SampleRate)>();
             if (Generic.OpenFilePaths == null)
                 return states;
@@ -3786,6 +3057,8 @@ namespace ATRACTool_Reloaded
                 try
                 {
                     using Nus3BankFile bank = Nus3BankFile.Load(path);
+                    if (path == firstPath)
+                        primaryCodec = bank.AtracTones.FirstOrDefault()?.Codec ?? Nus3SubfileCodec.Unknown;
                     foreach (Nus3Tone tone in bank.DecodableWaveTones)
                     {
                         if (bank.TryReadToneLoopPoints(tone, isAtrac3Ps3, out int start, out int end, out int sampleRate))
@@ -3838,6 +3111,20 @@ namespace ATRACTool_Reloaded
             }
 
             return string.Join("|", rebuilt);
+        }
+
+        private static string AddDsdOpenFilter(string filter)
+        {
+            if (filter.Contains("*.dsf", StringComparison.OrdinalIgnoreCase)) return filter;
+            string[] parts = filter.Split('|');
+            if (parts.Length >= 2 && parts.Length % 2 == 0)
+            {
+                parts[^1] = AppendFilterPattern(AppendFilterPattern(parts[^1], "*.dsf"), "*.dff");
+                var result = parts.ToList();
+                result.InsertRange(result.Count - 2, ["Native DSD (DSF / DFF)", "*.dsf;*.dff"]);
+                return string.Join("|", result);
+            }
+            return filter + "|Native DSD (DSF / DFF)|*.dsf;*.dff";
         }
 
         private static string AddMiniDiscOpenFilter(string filter)
@@ -3915,24 +3202,17 @@ namespace ATRACTool_Reloaded
                 _ => fileName + atracExtension,
             };
         }
-        private static void SyncAtracEncodeSourceWorkPath(string temporaryAtracPath, string workPath, int fallbackIndex)
+        // Failed decodes may be absent from the preview, so match by original temporary path first.
+        private static Dictionary<string, InputJob> IndexAtracEncodeSourceJobs()
         {
-            if (Generic.InputJobs.Count == 0)
-                return;
-
             string tempDir = Path.Combine(Directory.GetCurrentDirectory(), "_temp");
+            var jobs = new Dictionary<string, InputJob>(Generic.InputJobs.Count, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < Generic.InputJobs.Count; i++)
             {
-                string expectedPath = Utils.MakeTempUniquePath(tempDir, Generic.InputJobs[i].OriginPath, i, ".ata");
-                if (string.Equals(expectedPath, temporaryAtracPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    Generic.InputJobs[i].WorkPath = workPath;
-                    return;
-                }
+                var job = Generic.InputJobs[i];
+                jobs.TryAdd(Utils.MakeTempUniquePath(tempDir, job.OriginPath, i, ".ata"), job);
             }
-
-            if (fallbackIndex >= 0 && fallbackIndex < Generic.InputJobs.Count)
-                Generic.InputJobs[fallbackIndex].WorkPath = workPath;
+            return jobs;
         }
 
         private bool ShowNus3BankMultiEncodeSettings()
@@ -4025,16 +3305,9 @@ namespace ATRACTool_Reloaded
                 return (Generic.MultipleLoopStarts[index], Generic.MultipleLoopEnds[index]);
             }
 
-            if (Generic.ATRACMultiMetadataBuffer is not null &&
-                Generic.ATRACMultiMetadataBuffer.GetLength(0) > index &&
-                Generic.ATRACMultiMetadataBuffer.GetLength(1) >= 2 &&
-                Generic.ATRACMultiMetadataBuffer[index, 0] != 0 &&
-                Generic.ATRACMultiMetadataBuffer[index, 1] != 0 &&
-                Generic.ATRACMultiMetadataBuffer[index, 1] > Generic.ATRACMultiMetadataBuffer[index, 0])
-            {
-                return (Generic.ATRACMultiMetadataBuffer[index, 0], Generic.ATRACMultiMetadataBuffer[index, 1]);
-            }
-
+            // The metadata buffer may retain the decoded source range after the
+            // loop has been disabled. Only the explicit per-stream flag decides
+            // whether NUSound Multi Encode should emit a loop.
             return (null, null);
         }
 
@@ -4056,7 +3329,6 @@ namespace ATRACTool_Reloaded
 
                 Directory.CreateDirectory(folder);
                 string savePath = Path.Combine(folder, defaultName + ".nus3bank");
-                Utils.CheckExistsFile(savePath);
                 Generic.SavePath = savePath;
                 Generic.ProgressMax = Generic.OpenFilePaths.Length;
                 return true;
@@ -4128,13 +3400,6 @@ namespace ATRACTool_Reloaded
         {
             Config.Load(xmlpath);
 
-            Generic.ReadedATRACFlag = Nus3BankFile.GetPrimaryAtracCodec(path) switch
-            {
-                Nus3SubfileCodec.Atrac3 => 0,
-                Nus3SubfileCodec.Atrac9 => 1,
-                _ => -1,
-            };
-
             Generic.IsWave = false;
             Generic.IsATRAC = false;
             Generic.IsNus3Bank = true;
@@ -4158,13 +3423,13 @@ namespace ATRACTool_Reloaded
             groupBox_Loop.Enabled = false;
             textBox_LoopStart.Text = string.Empty;
             textBox_LoopEnd.Text = string.Empty;
-            ApplyNus3BankLoopStateToUi();
+            int outputCount = ApplyNus3BankLoopStateToUi(path);
             UpdateConversionButtonText();
 
             if (!Utils.GetBool("PlaybackNus3Bank", true))
                 return;
 
-            if (PlaybackNus3BankConvert())
+            if (PlaybackNus3BankConvert(outputCount))
             {
                 Generic.IsPlaybackNus3Bank = true;
                 ActivateOrDeactivateLPC(true);
@@ -4179,7 +3444,7 @@ namespace ATRACTool_Reloaded
             }
         }
 
-        private bool PlaybackNus3BankConvert()
+        private bool PlaybackNus3BankConvert(int outputCount)
         {
             string tempDir = Path.Combine(Directory.GetCurrentDirectory(), "_temp");
 
@@ -4189,7 +3454,6 @@ namespace ATRACTool_Reloaded
             Generic.Nus3BankOutputCount = 0;
             Generic.Nus3BankExtractEmbedded = false;
 
-            int outputCount = GetNus3BankAtracToneCount();
             if (outputCount <= 0)
             {
                 DebugWarn("NUS3/NUB2 playback preview skipped: no decodable RIFF/WAVE PCM, ATRAC3, ATRAC9, or IVAG subfiles were found.");
@@ -4203,8 +3467,8 @@ namespace ATRACTool_Reloaded
 
             try
             {
-                using Form formProgress = new FormProgress();
-                formProgress.ShowDialog();
+                using FormProgress formProgress = new FormProgress();
+                formProgress.ShowDialog(this);
             }
             finally
             {
@@ -4281,15 +3545,6 @@ namespace ATRACTool_Reloaded
             }
 
             Directory.CreateDirectory(folderPath);
-            if (Directory.GetFiles(folderPath, "*", SearchOption.AllDirectories).Length != 0 ||
-                Directory.GetDirectories(folderPath, "*", SearchOption.AllDirectories).Length != 0)
-            {
-                DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (dr != DialogResult.Yes)
-                    return false;
-
-                Common.Utils.TryDeleteDirectoryContents(folderPath);
-            }
 
             Generic.FolderSavePath = folderPath;
             Generic.ProgressMax = Math.Max(outputCount, 1);
@@ -4348,17 +3603,12 @@ namespace ATRACTool_Reloaded
 
         private void ResetStatus()
         {
+            toolStripStatusLabel_Status.ToolTipText = string.Empty;
             AllowDrop = true;
             CloseLpcPanelForCleanup();
-            if (Generic.IsATWCancelled)
-            {
-                Utils.ATWCheck(Generic.IsATW, true);
-                Generic.IsATWCancelled = false;
-            }
-            else
-            {
-                Utils.ATWCheck(Generic.IsATW);
-            }
+            // Cancelled imports reach this reset directly, before any file is loaded.
+            ClearTemporaryJacketFiles();
+            Utils.ATWCheck(Generic.IsATW);
             Generic.IsWave = false;
             Generic.IsATRAC = false;
             Generic.IsNus3Bank = false;
@@ -4439,769 +3689,38 @@ namespace ATRACTool_Reloaded
         }
 
         /// <summary>
-        /// サポートされている任意のファイルをWaveに変換する
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private void AudioToWAVEToolStripMenuItem_Click(object sender, EventArgs e)
-        {
-            string openFilter = AddMiniDiscOpenFilter(AddNus3BankOpenFilter(Localization.Filters));
-            OpenFileDialog ofd = new()
-            {
-                FileName = "",
-                InitialDirectory = "",
-                Filter = Localization.ConverterFilters,
-                FilterIndex = 15,
-                Title = Localization.OpenDialogTitle,
-                Multiselect = true,
-                RestoreDirectory = true
-            };
-            if (ofd.ShowDialog() == DialogResult.OK)
-            {
-                List<string> lst = new();
-                foreach (string files in ofd.FileNames)
-                {
-                    lst.Add(files);
-                }
-                Common.Generic.OpenFilePaths = lst.ToArray();
-
-                if (Common.Generic.OpenFilePaths.Length == 1) // Single
-                {
-                    if (bool.Parse(Config.Entry["FixedConvert"].Value)) // Fix
-                    {
-                        Common.Generic.WTAmethod = (Constants.WTAType)Utils.GetInt("ConvertType", 0);//int.Parse(Config.Entry["ConvertType"].Value);
-                        SaveFileDialog sfd = new()
-                        {
-                            FileName = Common.Utils.SFDRandomNumber(),
-                            InitialDirectory = "",
-                            Filter = Localization.WAVEFilter,
-                            FilterIndex = 1,
-                            Title = Localization.SaveDialogTitle,
-                            OverwritePrompt = true,
-                            RestoreDirectory = true
-                        };
-                        if (sfd.ShowDialog() == DialogResult.OK)
-                        {
-                            Common.Generic.SavePath = sfd.FileName;
-                            Common.Generic.ProgressMax = 1;
-
-                            Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                            Form formProgress = new FormProgress();
-                            formProgress.ShowDialog();
-                            formProgress.Dispose();
-
-                            if (Common.Generic.Result == false)
-                            {
-                                Common.Generic.cts.Dispose();
-                                MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-
-                            FileInfo fi = new(Common.Generic.SavePath);
-                            if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
-                            {
-                                File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name, Common.Generic.SavePath);
-                                Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                MessageBox.Show(this, Localization.ConvertSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                                Utils.ShowFolder(Common.Generic.SavePath, Utils.GetBool("ShowFolder", true));
-                                ResetStatus();
-                                return;
-                            }
-                            else // Error
-                            {
-                                Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                MessageBox.Show(this, Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                ResetStatus();
-                                return;
-                            }
-                        }
-                        else // Cancelled
-                        {
-                            return;
-                        }
-                    }
-                    else // normal
-                    {
-                        //using Form formAtWST = new FormAtWSelectTarget();
-                        //DialogResult dr = formAtWST.ShowDialog();
-                        WindowATWSelectTarget WATWST = new();
-                        WpfWindowRegistry.Register(WATWST);
-                        bool? dr = WATWST.ShowDialog();
-
-                        //if (dr != DialogResult.Cancel && dr != DialogResult.None)
-                        if (dr != false && dr != null)
-                        {
-                            SaveFileDialog sfd = new()
-                            {
-                                FileName = Common.Utils.SFDRandomNumber(),
-                                InitialDirectory = "",
-                                Filter = Localization.WAVEFilter,
-                                FilterIndex = 1,
-                                Title = Localization.SaveDialogTitle,
-                                OverwritePrompt = true,
-                                RestoreDirectory = true
-                            };
-                            if (sfd.ShowDialog() == DialogResult.OK)
-                            {
-                                Common.Generic.SavePath = sfd.FileName;
-                                Common.Generic.ProgressMax = 1;
-
-                                Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                                Form formProgress = new FormProgress();
-                                formProgress.ShowDialog();
-                                formProgress.Dispose();
-
-                                if (Common.Generic.Result == false)
-                                {
-                                    Common.Generic.cts.Dispose();
-                                    MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                    return;
-                                }
-
-                                FileInfo fi = new(Common.Generic.SavePath);
-                                if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
-                                {
-                                    File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name, Common.Generic.SavePath);
-                                    Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                    MessageBox.Show(this, Localization.ConvertSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                                    Utils.ShowFolder(Common.Generic.SavePath, Utils.GetBool("ShowFolder", true));
-                                    ResetStatus();
-                                    return;
-                                }
-                                else // Error
-                                {
-                                    Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                    MessageBox.Show(this, Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    ResetStatus();
-                                    return;
-                                }
-                            }
-                            else // Cancelled
-                            {
-                                return;
-                            }
-                        }
-                        else { return; }
-                    }
-                }
-                else // Multiple
-                {
-                    if (bool.Parse(Config.Entry["FixedConvert"].Value)) // Fix
-                    {
-                        Common.Generic.WTAmethod = (Constants.WTAType)Utils.GetInt("ConvertType", 0);//int.Parse(Config.Entry["ConvertType"].Value);
-                        FolderBrowserDialog fbd = new()
-                        {
-                            Description = Localization.FolderSaveDialogTitle,
-                            RootFolder = Environment.SpecialFolder.MyDocuments,
-                            SelectedPath = @"",
-                        };
-                        if (fbd.ShowDialog() == DialogResult.OK)
-                        {
-                            Common.Generic.FolderSavePath = fbd.SelectedPath;
-                            if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                            {
-                                DialogResult dr2 = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                if (dr2 == DialogResult.Yes)
-                                {
-                                    Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                }
-                                else
-                                {
-                                    return;
-                                }
-                            }
-                            Common.Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
-
-                            Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                            Form formProgress = new FormProgress();
-                            formProgress.ShowDialog();
-                            formProgress.Dispose();
-
-                            if (Common.Generic.Result == false)
-                            {
-                                Common.Generic.cts.Dispose();
-                                MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-
-                            foreach (var file in Common.Generic.OpenFilePaths)
-                            {
-                                FileInfo fi = new(file);
-                                if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name.Replace(fi.Extension, "") + ".wav"))
-                                {
-                                    File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name.Replace(fi.Extension, "") + ".wav", Common.Generic.FolderSavePath + @"\" + fi.Name.Replace(fi.Extension, "") + ".wav");
-                                }
-                                else // Error
-                                {
-                                    Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                    MessageBox.Show(this, Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    ResetStatus();
-                                    return;
-                                }
-                            }
-                            Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                            MessageBox.Show(this, Localization.ConvertSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            Utils.ShowFolder(Common.Generic.FolderSavePath, Utils.GetBool("ShowFolder", true));
-                            ResetStatus();
-                            return;
-                        }
-                        else // Cancelled
-                        {
-                            return;
-                        }
-                    }
-                    else // normal
-                    {
-                        //using Form formAtWST = new FormAtWSelectTarget();
-                        //DialogResult dr = formAtWST.ShowDialog();
-                        WindowATWSelectTarget WATWST = new();
-                        WpfWindowRegistry.Register(WATWST);
-                        bool? dr = WATWST.ShowDialog();
-
-                        //if (dr != DialogResult.Cancel && dr != DialogResult.None)
-                        if (dr != false && dr != null)
-                        {
-                            FolderBrowserDialog fbd = new()
-                            {
-                                Description = Localization.FolderSaveDialogTitle,
-                                RootFolder = Environment.SpecialFolder.MyDocuments,
-                                SelectedPath = @"",
-                            };
-                            if (fbd.ShowDialog() == DialogResult.OK)
-                            {
-                                Common.Generic.FolderSavePath = fbd.SelectedPath;
-                                if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                                {
-                                    DialogResult dr2 = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                                    if (dr2 == DialogResult.Yes)
-                                    {
-                                        Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                                    }
-                                    else
-                                    {
-                                        return;
-                                    }
-                                }
-                                Common.Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
-
-                                Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                                Form formProgress = new FormProgress();
-                                formProgress.ShowDialog();
-                                formProgress.Dispose();
-
-                                if (Common.Generic.Result == false)
-                                {
-                                    Common.Generic.cts.Dispose();
-                                    MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                    return;
-                                }
-
-                                foreach (var file in Common.Generic.OpenFilePaths)
-                                {
-                                    FileInfo fi = new(file);
-                                    if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name.Replace(fi.Extension, "") + ".wav"))
-                                    {
-                                        File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name.Replace(fi.Extension, "") + ".wav", Common.Generic.FolderSavePath + @"\" + fi.Name.Replace(fi.Extension, "") + ".wav");
-                                    }
-                                    else // Error
-                                    {
-                                        Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                        MessageBox.Show(this, Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                        ResetStatus();
-                                        return;
-                                    }
-                                }
-                                Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                MessageBox.Show(this, Localization.ConvertSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                                Utils.ShowFolder(Common.Generic.FolderSavePath, Utils.GetBool("ShowFolder", true));
-                                ResetStatus();
-                                return;
-                            }
-                            else // Cancelled
-                            {
-                                return;
-                            }
-                        }
-                        else { return; }
-                    }
-                }
-            }
-            else // Cancelled
-            {
-                return;
-            }
-        }
-
-        /// <summary>
-        /// Waveファイルをサポートされている任意のオーディオに変換する
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private void WAVEToAudioToolStripMenuItem_Click(object sender, EventArgs e)
-        {
-            string openFilter = AddMiniDiscOpenFilter(AddNus3BankOpenFilter(Localization.Filters));
-            OpenFileDialog ofd = new()
-            {
-                FileName = "",
-                InitialDirectory = "",
-                Filter = Localization.WAVEFilter,
-                FilterIndex = 0,
-                Title = Localization.OpenDialogTitle,
-                Multiselect = true,
-                RestoreDirectory = true
-            };
-            if (ofd.ShowDialog() == DialogResult.OK)
-            {
-                List<string> lst = new();
-                foreach (string files in ofd.FileNames)
-                {
-                    lst.Add(files);
-                }
-                Common.Generic.OpenFilePaths = lst.ToArray();
-
-                if (Common.Generic.OpenFilePaths.Length == 1) // Single
-                {
-                    SaveFileDialog sfd = new()
-                    {
-                        FileName = Common.Utils.SFDRandomNumber(),
-                        InitialDirectory = "",
-                        Filter = Localization.ConverterFilters,
-                        FilterIndex = 14,
-                        Title = Localization.SaveDialogTitle,
-                        OverwritePrompt = true,
-                        RestoreDirectory = true
-                    };
-                    if (sfd.ShowDialog() == DialogResult.OK)
-                    {
-                        Common.Generic.SavePath = sfd.FileName;
-                        Common.Generic.ProgressMax = 1;
-
-                        Common.Generic.ProcessFlag = Constants.ProcessType.WaveToAudio;
-
-                        Form formProgress = new FormProgress();
-                        formProgress.ShowDialog();
-                        formProgress.Dispose();
-
-                        if (Common.Generic.Result == false)
-                        {
-                            Common.Generic.cts.Dispose();
-                            MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                            return;
-                        }
-
-                        FileInfo fi = new(Common.Generic.SavePath);
-                        if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
-                        {
-                            File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name, Common.Generic.SavePath);
-                            Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                            MessageBox.Show(this, Localization.ConvertSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            Utils.ShowFolder(Common.Generic.SavePath, Utils.GetBool("ShowFolder", true));
-                            ResetStatus();
-                            return;
-                        }
-                        else // Error
-                        {
-                            Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                            MessageBox.Show(this, Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            ResetStatus();
-                            return;
-                        }
-                    }
-                    else // Cancelled
-                    {
-                        return;
-                    }
-                }
-                else // Multiple
-                {
-                    FolderBrowserDialog fbd = new()
-                    {
-                        Description = Localization.FolderSaveDialogTitle,
-                        RootFolder = Environment.SpecialFolder.MyDocuments,
-                        SelectedPath = @"",
-                    };
-                    if (fbd.ShowDialog() == DialogResult.OK)
-                    {
-                        Common.Generic.FolderSavePath = fbd.SelectedPath;
-                        if (Directory.GetFiles(Common.Generic.FolderSavePath, "*", SearchOption.AllDirectories).Length != 0)
-                        {
-                            DialogResult dr = MessageBox.Show(this, Localization.AlreadyExistsCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                            if (dr == DialogResult.Yes)
-                            {
-                                Common.Utils.DeleteDirectoryFiles(Common.Generic.FolderSavePath);
-                            }
-                            else
-                            {
-                                return;
-                            }
-                        }
-
-                        WindowATWSelect WATW = new();
-                        WpfWindowRegistry.Register(WATW);
-                        if (WATW.ShowDialog() == true)
-                        {
-                            Utils.SetWTAFormat(Common.Generic.WTAFlag);
-                        }
-                        else
-                        {
-                            return;
-                        }
-
-                        /*Form formATWSelect = new FormATWSelect();
-                        if (formATWSelect.ShowDialog() == DialogResult.OK)
-                        {
-                            Common.Utils.SetWTAFormat(Common.Generic.WTAFlag);
-                            formATWSelect.Dispose();
-                        }
-                        else // Cancelled
-                        {
-                            return;
-                        }*/
-
-                        Common.Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
-
-                        Common.Generic.ProcessFlag = Constants.ProcessType.WaveToAudio;
-
-                        Form formProgress = new FormProgress();
-                        formProgress.ShowDialog();
-                        formProgress.Dispose();
-
-                        if (Common.Generic.Result == false)
-                        {
-                            Common.Generic.cts.Dispose();
-                            MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                            return;
-                        }
-
-                        foreach (var file in Common.Generic.OpenFilePaths)
-                        {
-                            FileInfo fi = new(file);
-                            if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name.Replace(fi.Extension, "") + Common.Generic.WTAFmt))
-                            {
-                                File.Move(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name.Replace(fi.Extension, "") + Common.Generic.WTAFmt, Common.Generic.FolderSavePath + @"\" + fi.Name.Replace(fi.Extension, "") + Common.Generic.WTAFmt);
-                            }
-                            else // Error
-                            {
-                                Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                MessageBox.Show(this, Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                ResetStatus();
-                                return;
-                            }
-                        }
-                        Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                        MessageBox.Show(this, Localization.ConvertSuccessCaption, Localization.MSGBoxSuccessCaption, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        Utils.ShowFolder(Common.Generic.FolderSavePath, Utils.GetBool("ShowFolder", true));
-                        ResetStatus();
-                        return;
-                    }
-                    else // Cancelled
-                    {
-                        return;
-                    }
-                }
-            }
-            else // Cancelled
-            {
-                return;
-            }
-        }
-
-        /// <summary>
         /// ファイルを選択
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
+        private void OpenExplicitPlaylist()
+        {
+            using var picker = new OpenFileDialog { Filter = PlaylistAudio.Filter, Multiselect = true, RestoreDirectory = true };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            OpenInputSelection(picker.FileNames, explicitPlaylist: true);
+        }
+        private void LoadExplicitPlaylist()
+        {
+            using var picker = new OpenFileDialog { Filter = "ATRACTool playlist|*.atplaylist", RestoreDirectory = true };
+            if (picker.ShowDialog(this) == DialogResult.OK)
+                ShowExplicitPlaylist(new WindowPortablePlaylist(playlistFile: picker.FileName, autoPlay: true));
+        }
+        private void ShowExplicitPlaylist(WindowPortablePlaylist player)
+        {
+            using (player)
+            {
+                ResetToInitialState();
+                try { player.ShowDialog(this); }
+                finally { ResetToInitialState(); }
+            }
+        }
+
         private void FilesToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            string openFilter = AddMiniDiscOpenFilter(AddNus3BankOpenFilter(Localization.Filters));
-            OpenFileDialog ofd = new()
-            {
-                FileName = "",
-                InitialDirectory = "",
-                Filter = openFilter,
-                FilterIndex = GetLastFilterIndex(openFilter),
-                Title = Localization.OpenDialogTitle,
-                Multiselect = true,
-                RestoreDirectory = true
-            };
-            if (ofd.ShowDialog() == DialogResult.OK)
-            {
-                closeFileCToolStripMenuItem.PerformClick();
-
-                Utils.ATWCheck(Generic.IsATW);
-
-                List<string> lst = [.. ofd.FileNames];
-                Generic.OpenFilePaths = lst.ToArray();
-                Generic.OriginOpenFilePaths = lst.ToArray();
-                Generic.BuildInputJobsFromPaths(Generic.OpenFilePaths, Generic.OriginOpenFilePaths);
-                //BuildInputJobsFromPaths(ofd.FileNames);
-
-                if (Generic.OpenFilePaths.Length == 1) // Single
-                {
-                    Generic.IsOpenMulti = false;
-
-                    Generic.MultipleLoopStarts = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleLoopEnds = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleFilesLoopOKFlags = new bool[Generic.OpenFilePaths.Length];
-
-                    Generic.ATRACMetadataBuffers = new int[3];
-
-                    FileInfo file = new(ofd.FileName);
-                    long FileSize = file.Length;
-                    if (FileSize >= uint.MaxValue)
-                    {
-                        MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-
-                    ReadStatus();
-                    label_Filepath.Text = ofd.FileName;
-                    label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FileSize / 1024, FileSize);
-
-                    closeFileCToolStripMenuItem.Enabled = true;
-
-                    switch (file.Extension.ToUpper())
-                    {
-                        case ".WAV":
-                            if (bool.Parse(Config.Entry["ForceConvertWaveOnly"].Value))
-                            {
-                                FormatSorter(true, true);
-                            }
-                            else
-                            {
-                                FormatSorter(true);
-                            }
-                            break;
-                        case ".MP3":
-                            FormatSorter(true, true);
-                            break;
-                        case ".M4A":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".FLAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".ALAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AIFF":
-                            FormatSorter(true, true);
-                            break;
-                        case ".OGG":
-                            FormatSorter(true, true);
-                            break;
-                        case ".OPUS":
-                            FormatSorter(true, true);
-                            break;
-                        case ".WMA":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AT3":
-                            ReadSingleAtracMetadataForLoad(Generic.OpenFilePaths[0], 0);
-                            label_Formattxt.Text = Localization.ATRAC3FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AT9":
-                            ReadSingleAtracMetadataForLoad(Generic.OpenFilePaths[0], 1);
-                            label_Formattxt.Text = Localization.ATRAC9FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AEA":
-                            PrepareMiniDiscAtrac1Format();
-                            break;
-                        case ".OMA":
-                            PrepareWalkmanOmaFormat();
-                            break;
-                        case ".NUS3BANK":
-                        case ".NUB2":
-                            PrepareNus3BankFormat(Generic.OpenFilePaths[0]);
-                            break;
-                    }
-
-                    return;
-                }
-                else // Multiple
-                {
-                    Generic.IsOpenMulti = true;
-
-                    long Filesizes = 0;
-                    FileInfo fs = new(Generic.OpenFilePaths[0]);
-                    long FS = fs.Length;
-                    foreach (string file in Generic.OpenFilePaths)
-                    {
-                        FileInfo fi = new(file);
-
-                        if (fi.Length >= uint.MaxValue)
-                        {
-                            MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            return;
-                        }
-                        else
-                        {
-                            Filesizes += fi.Length;
-                        }
-                    }
-
-                    string Ft = "";
-                    int count = 0, wavcount = 0;
-                    List<string> multiextlst = new();
-
-                    foreach (var file in Common.Generic.OpenFilePaths)
-                    {
-                        FileInfo fi = new(file);
-
-                        if (count != 0)
-                        {
-                            if (IsAtracInputExtension(Ft))
-                            {
-                                if (Ft != fi.Extension.ToUpper())
-                                {
-                                    MessageBox.Show(this, Localization.FileMixedWithATRACCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    closeFileCToolStripMenuItem.Enabled = false;
-                                    toolStripDropDownButton_EF.Enabled = false;
-                                    toolStripDropDownButton_EF.Visible = false;
-                                    toolStripStatusLabel_EncMethod.Enabled = false;
-                                    toolStripStatusLabel_EncMethod.Visible = false;
-                                    button_Decode.Enabled = false;
-                                    button_Encode.Enabled = false;
-                                    return;
-                                }
-                            }
-                            else
-                            {
-                                if (IsAtracInputExtension(fi.Extension))
-                                {
-                                    MessageBox.Show(this, Localization.FileMixedWithATRACCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    closeFileCToolStripMenuItem.Enabled = false;
-                                    toolStripDropDownButton_EF.Enabled = false;
-                                    toolStripDropDownButton_EF.Visible = false;
-                                    toolStripStatusLabel_EncMethod.Enabled = false;
-                                    toolStripStatusLabel_EncMethod.Visible = false;
-                                    button_Decode.Enabled = false;
-                                    button_Encode.Enabled = false;
-                                    return;
-                                }
-                                if (count == Generic.OpenFilePaths.Length - 1)
-                                {
-                                    if (wavcount == Generic.OpenFilePaths.Length - 1)
-                                    {
-                                        if (bool.Parse(Config.Entry["ForceConvertWaveOnly"].Value))
-                                        {
-                                            Ft = ".NOT";
-                                        }
-                                        else
-                                        {
-                                            Ft = ".WAV";
-                                        }
-
-                                    }
-                                    else
-                                    {
-                                        Ft = ".NOT";
-                                    }
-                                }
-                                else
-                                {
-                                    if (fi.Extension.ToUpper() == Ft)
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                        wavcount++;
-                                    }
-                                    else if (fi.Extension.ToUpper() != Ft)
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                    }
-                                    else
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                    }
-                                }
-
-                            }
-                        }
-                        else
-                        {
-                            if (fi.Extension.ToUpper() == ".WAV")
-                            {
-                                Ft = fi.Extension.ToUpper();
-                                multiextlst.Add(file);
-                                wavcount++;
-                                count++;
-                                continue;
-                            }
-                            else if (IsAtracInputExtension(fi.Extension))
-                            {
-                                Ft = fi.Extension.ToUpper();
-                            }
-                            else
-                            {
-                                Ft = fi.Extension.ToUpper();
-                                multiextlst.Add(file);
-                            }
-                        }
-
-                        count++;
-                    }
-
-                    ReadStatus();
-                    //label_Filepath.Text = Localization.MultipleFilesCaption;
-                    label_Filepath.Text = Generic.OpenFilePaths[0];
-                    label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FS / 1024, FS);
-
-                    closeFileCToolStripMenuItem.Enabled = true;
-
-                    Generic.MultipleLoopStarts = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleLoopEnds = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleFilesLoopOKFlags = new bool[Generic.OpenFilePaths.Length];
-
-                    Generic.ATRACMultiMetadataBuffer = new int[Generic.OpenFilePaths.Length, 3];
-
-                    switch (Ft.ToUpper())
-                    {
-                        case ".WAV":
-                            FormatSorter(true);
-                            break;
-                        case ".NOT":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AT3":
-                            ReadMultipleAtracMetadataForLoad(Generic.OpenFilePaths, 0);
-                            label_Formattxt.Text = Localization.ATRAC3FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AT9":
-                            ReadMultipleAtracMetadataForLoad(Generic.OpenFilePaths, 1);
-                            label_Formattxt.Text = Localization.ATRAC9FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AEA":
-                            PrepareMiniDiscAtrac1Format();
-                            break;
-                        case ".OMA":
-                            PrepareWalkmanOmaFormat();
-                            break;
-                        case ".NUS3BANK":
-                        case ".NUB2":
-                            PrepareNus3BankFormat(Generic.OpenFilePaths[0]);
-                            break;
-                    }
-
-                    return;
-                }
-            }
-            else
-            {
-                ActivateOrDeactivateLPC(false);
-                ResetStatus();
-                return;
-            }
+            string filter = AddDsdOpenFilter(AddMiniDiscOpenFilter(AddNus3BankOpenFilter(Localization.Filters)));
+            using var picker = new OpenFileDialog { Filter = filter, FilterIndex = GetLastFilterIndex(filter),
+                Title = Localization.OpenDialogTitle, Multiselect = true, RestoreDirectory = true };
+            if (picker.ShowDialog(this) == DialogResult.OK) OpenInputSelection(picker.FileNames);
         }
 
         /// <summary>
@@ -5211,326 +3730,9 @@ namespace ATRACTool_Reloaded
         /// <param name="e"></param>
         private void FolderToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            FolderBrowserDialog fbd = new()
-            {
-                Description = Localization.FolderLoadDialogTitle,
-                RootFolder = Environment.SpecialFolder.MyDocuments,
-                Multiselect = true,
-                SelectedPath = @"",
-            };
-            if (fbd.ShowDialog() == DialogResult.OK)
-            {
-                if (fbd.SelectedPaths.Length != 1)
-                {
-                    MessageBox.Show(this, Localization.NotAllowedMultiFolderCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                string selectedRoot = fbd.SelectedPaths[0];
-                if (!Directory.Exists(selectedRoot))
-                    return;
-
-                string[] files = Utils.GetFolderAllFiles(selectedRoot);
-                if (files.Length == 0)
-                {
-                    MessageBox.Show(this, Localization.NotAllowedExtensionCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                Generic.OpenFilePaths = files;
-                Generic.OriginOpenFilePaths = files.ToArray();
-                Generic.IsLoadFolder = true;
-                Generic.LoadFolderRootPath = selectedRoot;
-                Generic.BuildInputJobsFromPaths(Generic.OpenFilePaths, Generic.OriginOpenFilePaths);
-
-                if (Generic.OpenFilePaths.Length == 1) // Single
-                {
-                    Generic.IsOpenMulti = false;
-
-                    Generic.MultipleLoopStarts = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleLoopEnds = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleFilesLoopOKFlags = new bool[Generic.OpenFilePaths.Length];
-
-                    Generic.ATRACMetadataBuffers = new int[3];
-
-                    FileInfo file = new(Generic.OpenFilePaths[0]);
-                    long FileSize = file.Length;
-                    if (FileSize >= uint.MaxValue)
-                    {
-                        MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-
-                    ReadStatus();
-                    label_Filepath.Text = file.FullName;
-                    label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FileSize / 1024, FileSize);
-
-                    closeFileCToolStripMenuItem.Enabled = true;
-
-                    switch (file.Extension.ToUpper())
-                    {
-                        case ".WAV":
-                            if (bool.Parse(Config.Entry["ForceConvertWaveOnly"].Value))
-                            {
-                                FormatSorter(true, true);
-                            }
-                            else
-                            {
-                                FormatSorter(true);
-                            }
-                            break;
-                        case ".MP3":
-                            FormatSorter(true, true);
-                            break;
-                        case ".M4A":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".FLAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".ALAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AIFF":
-                            FormatSorter(true, true);
-                            break;
-                        case ".OGG":
-                            FormatSorter(true, true);
-                            break;
-                        case ".OPUS":
-                            FormatSorter(true, true);
-                            break;
-                        case ".WMA":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AT3":
-                            ReadSingleAtracMetadataForLoad(Generic.OpenFilePaths[0], 0);
-                            label_Formattxt.Text = Localization.ATRAC3FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AT9":
-                            ReadSingleAtracMetadataForLoad(Generic.OpenFilePaths[0], 1);
-                            label_Formattxt.Text = Localization.ATRAC9FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AEA":
-                            PrepareMiniDiscAtrac1Format();
-                            break;
-                        case ".OMA":
-                            PrepareWalkmanOmaFormat();
-                            break;
-                        case ".NUS3BANK":
-                        case ".NUB2":
-                            PrepareNus3BankFormat(Generic.OpenFilePaths[0]);
-                            break;
-                    }
-
-                    return;
-                }
-                else // 複数ファイル
-                {
-                    Generic.IsOpenMulti = true;
-
-                    long FS;
-                    if (Generic.IsLoadFolder)
-                    {
-                        long Filesizes = 0;
-                        FileInfo fs = new(Generic.OpenFilePaths[0]);
-                        FS = fs.Length;
-                        foreach (string file in Generic.OpenFilePaths)
-                        {
-                            FileInfo fi = new(file);
-
-                            if (fi.Length >= uint.MaxValue)
-                            {
-                                MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return;
-                            }
-                            else
-                            {
-                                Filesizes += fi.Length;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        long Filesizes = 0;
-                        FileInfo fs = new(Generic.OpenFilePaths[0]);
-                        FS = fs.Length;
-                        foreach (string file in Generic.OpenFilePaths)
-                        {
-                            FileInfo fi = new(file);
-
-                            if (fi.Length >= uint.MaxValue)
-                            {
-                                MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return;
-                            }
-                            else
-                            {
-                                Filesizes += fi.Length;
-                            }
-                        }
-                    }
-
-
-
-                    string Ft = "";
-                    int count = 0, wavcount = 0;
-                    List<string> multiextlst = new();
-
-                    foreach (var file in Common.Generic.OpenFilePaths)
-                    {
-                        FileInfo fi = new(file);
-
-                        if (count != 0)
-                        {
-                            if (IsAtracInputExtension(Ft))
-                            {
-                                if (Ft != fi.Extension.ToUpper())
-                                {
-                                    MessageBox.Show(this, Localization.FileMixedWithATRACCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    closeFileCToolStripMenuItem.Enabled = false;
-                                    toolStripDropDownButton_EF.Enabled = false;
-                                    toolStripDropDownButton_EF.Visible = false;
-                                    toolStripStatusLabel_EncMethod.Enabled = false;
-                                    toolStripStatusLabel_EncMethod.Visible = false;
-                                    button_Decode.Enabled = false;
-                                    button_Encode.Enabled = false;
-                                    return;
-                                }
-                            }
-                            else
-                            {
-                                if (IsAtracInputExtension(fi.Extension))
-                                {
-                                    MessageBox.Show(this, Localization.FileMixedWithATRACCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    closeFileCToolStripMenuItem.Enabled = false;
-                                    toolStripDropDownButton_EF.Enabled = false;
-                                    toolStripDropDownButton_EF.Visible = false;
-                                    toolStripStatusLabel_EncMethod.Enabled = false;
-                                    toolStripStatusLabel_EncMethod.Visible = false;
-                                    button_Decode.Enabled = false;
-                                    button_Encode.Enabled = false;
-                                    return;
-                                }
-                                if (count == Generic.OpenFilePaths.Length - 1)
-                                {
-                                    if (wavcount == Generic.OpenFilePaths.Length - 1)
-                                    {
-                                        if (bool.Parse(Config.Entry["ForceConvertWaveOnly"].Value))
-                                        {
-                                            Ft = ".NOT";
-                                        }
-                                        else
-                                        {
-                                            Ft = ".WAV";
-                                        }
-
-                                    }
-                                    else
-                                    {
-                                        Ft = ".NOT";
-                                    }
-                                }
-                                else
-                                {
-                                    if (fi.Extension.ToUpper() == Ft)
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                        wavcount++;
-                                    }
-                                    else if (fi.Extension.ToUpper() != Ft)
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                    }
-                                    else
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                    }
-                                }
-
-                            }
-                        }
-                        else
-                        {
-                            if (fi.Extension.ToUpper() == ".WAV")
-                            {
-                                Ft = fi.Extension.ToUpper();
-                                multiextlst.Add(file);
-                                wavcount++;
-                                count++;
-                                continue;
-                            }
-                            else if (IsAtracInputExtension(fi.Extension))
-                            {
-                                Ft = fi.Extension.ToUpper();
-                            }
-                            else
-                            {
-                                Ft = fi.Extension.ToUpper();
-                                multiextlst.Add(file);
-                            }
-                        }
-
-                        count++;
-                    }
-
-                    ReadStatus();
-                    //label_Filepath.Text = Localization.MultipleFilesCaption;
-                    label_Filepath.Text = Generic.OpenFilePaths[0];
-                    label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FS / 1024, FS);
-
-                    closeFileCToolStripMenuItem.Enabled = true;
-
-                    Generic.MultipleLoopStarts = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleLoopEnds = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleFilesLoopOKFlags = new bool[Generic.OpenFilePaths.Length];
-
-                    Generic.ATRACMultiMetadataBuffer = new int[Generic.OpenFilePaths.Length, 3];
-
-                    switch (Ft.ToUpper())
-                    {
-                        case ".WAV":
-                            FormatSorter(true);
-                            break;
-                        case ".NOT":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AT3":
-                            ReadMultipleAtracMetadataForLoad(Generic.OpenFilePaths, 0);
-                            label_Formattxt.Text = Localization.ATRAC3FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AT9":
-                            ReadMultipleAtracMetadataForLoad(Generic.OpenFilePaths, 1);
-                            label_Formattxt.Text = Localization.ATRAC9FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AEA":
-                            PrepareMiniDiscAtrac1Format();
-                            break;
-                        case ".OMA":
-                            PrepareWalkmanOmaFormat();
-                            break;
-                        case ".NUS3BANK":
-                        case ".NUB2":
-                            PrepareNus3BankFormat(Generic.OpenFilePaths[0]);
-                            break;
-                    }
-
-                    return;
-                }
-            }
-            else // Cancelled
-            {
-                ActivateOrDeactivateLPC(false);
-                ResetStatus();
-                return;
-            }
+            using var picker = new FolderBrowserDialog { Description = Localization.FolderLoadDialogTitle,
+                RootFolder = Environment.SpecialFolder.MyDocuments, Multiselect = true };
+            if (picker.ShowDialog(this) == DialogResult.OK) OpenInputSelection(picker.SelectedPaths);
         }
 
         /// <summary>
@@ -5553,397 +3755,7 @@ namespace ATRACTool_Reloaded
         /// <param name="e"></param>
         private void FormMain_DragDrop(object sender, DragEventArgs e)
         {
-            Utils.ATWCheck(Generic.IsATW);
-            bool fileflag = false;
-            if (e.Data != null)
-            {
-                string[] files = (string[])e.Data.GetData(DataFormats.FileDrop)!;
-
-                foreach (var check in files)
-                {
-                    if (Directory.Exists(check))
-                    {
-                        if (fileflag)
-                        {
-                            MessageBox.Show(this, Localization.NotAllowedFolderWFileCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            Generic.IsLoadFolder = false;
-                            return;
-                        }
-                        if (Generic.IsLoadFolder)
-                        {
-                            MessageBox.Show(this, Localization.NotAllowedMultiFolderCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            Generic.IsLoadFolder = false;
-                            return;
-                        }
-                        //Utils.GetFolderAllFiles(check);
-                        var folderfiles = Utils.GetFolderAllFiles(check);
-                        if (folderfiles.Length == 0)
-                        {
-                            MessageBox.Show(this, Localization.NotAllowedExtensionCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            Generic.IsLoadFolder = false;
-                            Generic.LoadFolderRootPath = null;
-                            return;
-                        }
-                        Generic.OpenFilePaths = folderfiles;
-                        Generic.OriginOpenFilePaths = folderfiles;
-                        
-                        Generic.IsLoadFolder = true;
-                        Generic.LoadFolderRootPath = check;
-                        Generic.BuildInputJobsFromPaths(Generic.OpenFilePaths, Generic.OriginOpenFilePaths);
-                        continue;
-                    }
-                    else
-                    {
-                        if (Generic.IsLoadFolder)
-                        {
-                            MessageBox.Show(this, Localization.NotAllowedFolderWFileCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            Generic.IsLoadFolder = false;
-                            return;
-                        }
-                        fileflag = true;
-
-                        FileInfo file = new(check);
-                        switch (file.Extension.ToUpper())
-                        {
-                            case ".WAV":
-                                continue;
-                            case ".MP3":
-                                continue;
-                            case ".M4A":
-                                continue;
-                            case ".AAC":
-                                continue;
-                            case ".AIFF":
-                                continue;
-                            case ".ALAC":
-                                continue;
-                            case ".FLAC":
-                                continue;
-                            case ".OGG":
-                                continue;
-                            case ".OPUS":
-                                continue;
-                            case ".WMA":
-                                continue;
-                            case ".AT3":
-                                continue;
-                            case ".AT9":
-                                continue;
-                            case ".AEA":
-                                continue;
-                            case ".OMA":
-                                continue;
-                            case ".NUS3BANK":
-                            case ".NUB2":
-                                continue;
-                            default:
-                                {
-                                    MessageBox.Show(this, Localization.NotAllowedExtensionCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    return;
-                                }
-                        }
-                    }
-
-                }
-
-                if (Generic.IsLoadFolder)
-                {
-                    //Generic.OriginOpenFilePaths = Generic.OpenFilePaths;
-                    Generic.OriginOpenFilePaths = Generic.OpenFilePaths.ToArray();
-                }
-                else
-                {
-                    List<string> lst = [.. files];
-                    Generic.OpenFilePaths = lst.ToArray();
-                    Generic.OriginOpenFilePaths = lst.ToArray();
-                }
-                Generic.BuildInputJobsFromPaths(Generic.OpenFilePaths, Generic.OriginOpenFilePaths);
-
-                if (Generic.OpenFilePaths.Length == 1) // Single
-                {
-                    Generic.IsOpenMulti = false;
-
-                    Generic.MultipleLoopStarts = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleLoopEnds = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleFilesLoopOKFlags = new bool[Generic.OpenFilePaths.Length];
-
-                    Generic.ATRACMetadataBuffers = new int[3];
-
-                    FileInfo file = new(Generic.OpenFilePaths[0]);
-                    long FileSize = file.Length;
-                    if (FileSize >= uint.MaxValue)
-                    {
-                        MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-
-                    ReadStatus();
-                    label_Filepath.Text = file.FullName;
-                    label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FileSize / 1024, FileSize);
-
-                    closeFileCToolStripMenuItem.Enabled = true;
-
-                    switch (file.Extension.ToUpper())
-                    {
-                        case ".WAV":
-                            if (bool.Parse(Config.Entry["ForceConvertWaveOnly"].Value))
-                            {
-                                FormatSorter(true, true);
-                            }
-                            else
-                            {
-                                FormatSorter(true);
-                            }
-                            break;
-                        case ".MP3":
-                            FormatSorter(true, true);
-                            break;
-                        case ".M4A":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".FLAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".ALAC":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AIFF":
-                            FormatSorter(true, true);
-                            break;
-                        case ".OGG":
-                            FormatSorter(true, true);
-                            break;
-                        case ".OPUS":
-                            FormatSorter(true, true);
-                            break;
-                        case ".WMA":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AT3":
-                            ReadSingleAtracMetadataForLoad(Generic.OpenFilePaths[0], 0);
-                            label_Formattxt.Text = Localization.ATRAC3FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AT9":
-                            ReadSingleAtracMetadataForLoad(Generic.OpenFilePaths[0], 1);
-                            label_Formattxt.Text = Localization.ATRAC9FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AEA":
-                            PrepareMiniDiscAtrac1Format();
-                            break;
-                        case ".OMA":
-                            PrepareWalkmanOmaFormat();
-                            break;
-                        case ".NUS3BANK":
-                        case ".NUB2":
-                            PrepareNus3BankFormat(Generic.OpenFilePaths[0]);
-                            break;
-                    }
-
-                    return;
-                }
-                else // 複数ファイル
-                {
-                    Generic.IsOpenMulti = true;
-
-                    long FS;
-                    if (Generic.IsLoadFolder)
-                    {
-                        long Filesizes = 0;
-                        FileInfo fs = new(Generic.OpenFilePaths[0]);
-                        FS = fs.Length;
-                        foreach (string file in Generic.OpenFilePaths)
-                        {
-                            FileInfo fi = new(file);
-
-                            if (fi.Length >= uint.MaxValue)
-                            {
-                                MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return;
-                            }
-                            else
-                            {
-                                Filesizes += fi.Length;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        long Filesizes = 0;
-                        FileInfo fs = new(files[0]);
-                        FS = fs.Length;
-                        foreach (string file in files)
-                        {
-                            FileInfo fi = new(file);
-
-                            if (fi.Length >= uint.MaxValue)
-                            {
-                                MessageBox.Show(this, Localization.FilesizeLargeCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return;
-                            }
-                            else
-                            {
-                                Filesizes += fi.Length;
-                            }
-                        }
-                    }
-
-
-
-                    string Ft = "";
-                    int count = 0, wavcount = 0;
-                    List<string> multiextlst = new();
-
-                    foreach (var file in Common.Generic.OpenFilePaths)
-                    {
-                        FileInfo fi = new(file);
-
-                        if (count != 0)
-                        {
-                            if (IsAtracInputExtension(Ft))
-                            {
-                                if (Ft != fi.Extension.ToUpper())
-                                {
-                                    MessageBox.Show(this, Localization.FileMixedWithATRACCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    closeFileCToolStripMenuItem.Enabled = false;
-                                    toolStripDropDownButton_EF.Enabled = false;
-                                    toolStripDropDownButton_EF.Visible = false;
-                                    toolStripStatusLabel_EncMethod.Enabled = false;
-                                    toolStripStatusLabel_EncMethod.Visible = false;
-                                    button_Decode.Enabled = false;
-                                    button_Encode.Enabled = false;
-                                    return;
-                                }
-                            }
-                            else
-                            {
-                                if (IsAtracInputExtension(fi.Extension))
-                                {
-                                    MessageBox.Show(this, Localization.FileMixedWithATRACCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    closeFileCToolStripMenuItem.Enabled = false;
-                                    toolStripDropDownButton_EF.Enabled = false;
-                                    toolStripDropDownButton_EF.Visible = false;
-                                    toolStripStatusLabel_EncMethod.Enabled = false;
-                                    toolStripStatusLabel_EncMethod.Visible = false;
-                                    button_Decode.Enabled = false;
-                                    button_Encode.Enabled = false;
-                                    return;
-                                }
-                                if (count == Generic.OpenFilePaths.Length - 1)
-                                {
-                                    if (wavcount == Generic.OpenFilePaths.Length - 1)
-                                    {
-                                        if (bool.Parse(Config.Entry["ForceConvertWaveOnly"].Value))
-                                        {
-                                            Ft = ".NOT";
-                                        }
-                                        else
-                                        {
-                                            Ft = ".WAV";
-                                        }
-
-                                    }
-                                    else
-                                    {
-                                        Ft = ".NOT";
-                                    }
-                                }
-                                else
-                                {
-                                    if (fi.Extension.ToUpper() == Ft)
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                        wavcount++;
-                                    }
-                                    else if (fi.Extension.ToUpper() != Ft)
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                    }
-                                    else
-                                    {
-                                        Ft = fi.Extension.ToUpper();
-                                    }
-                                }
-
-                            }
-                        }
-                        else
-                        {
-                            if (fi.Extension.ToUpper() == ".WAV")
-                            {
-                                Ft = fi.Extension.ToUpper();
-                                multiextlst.Add(file);
-                                wavcount++;
-                                count++;
-                                continue;
-                            }
-                            else if (IsAtracInputExtension(fi.Extension))
-                            {
-                                Ft = fi.Extension.ToUpper();
-                            }
-                            else
-                            {
-                                Ft = fi.Extension.ToUpper();
-                                multiextlst.Add(file);
-                            }
-                        }
-
-                        count++;
-                    }
-
-                    ReadStatus();
-                    label_Filepath.Text = Generic.OpenFilePaths[0];
-                    label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FS / 1024, FS);
-
-                    closeFileCToolStripMenuItem.Enabled = true;
-
-                    Generic.MultipleLoopStarts = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleLoopEnds = new int[Generic.OpenFilePaths.Length];
-                    Generic.MultipleFilesLoopOKFlags = new bool[Generic.OpenFilePaths.Length];
-
-                    Generic.ATRACMultiMetadataBuffer = new int[Generic.OpenFilePaths.Length, 3];
-
-                    switch (Ft.ToUpper())
-                    {
-                        case ".WAV":
-                            FormatSorter(true);
-                            break;
-                        case ".NOT":
-                            FormatSorter(true, true);
-                            break;
-                        case ".AT3":
-                            ReadMultipleAtracMetadataForLoad(Generic.OpenFilePaths, 0);
-                            label_Formattxt.Text = Localization.ATRAC3FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AT9":
-                            ReadMultipleAtracMetadataForLoad(Generic.OpenFilePaths, 1);
-                            label_Formattxt.Text = Localization.ATRAC9FormatCaption;
-                            FormatSorter(false);
-                            break;
-                        case ".AEA":
-                            PrepareMiniDiscAtrac1Format();
-                            break;
-                        case ".OMA":
-                            PrepareWalkmanOmaFormat();
-                            break;
-                        case ".NUS3BANK":
-                        case ".NUB2":
-                            PrepareNus3BankFormat(Generic.OpenFilePaths[0]);
-                            break;
-                    }
-
-                    return;
-                }
-            }
-            else
-            {
-                return;
-            }
+            if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) OpenInputSelection(paths);
         }
 
         private void FormMain_FormClosing(object sender, FormClosingEventArgs e)
@@ -6044,814 +3856,94 @@ namespace ATRACTool_Reloaded
                 DebugWarn($"[FormMain] Failed to clean temp directory. path={tempDir}, error={ex.Message}");
             }
 
-            // MediaToolkit extracts its embedded FFmpeg binary on first use.
-            // It is a reproducible runtime cache, so remove it on a clean exit.
-            string ffPath = Path.Combine(Directory.GetCurrentDirectory(), @"res\ffmpeg.exe");
-
-            try
-            {
-                if (File.Exists(ffPath))
-                {
-                    File.Delete(ffPath);
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine("Failed to delete ffmpeg.exe: " + ex);
-                DebugWarn($"[FormMain] Failed to delete temporary ffmpeg. path={ffPath}, error={ex.Message}");
-            }
-
         }
 
-        /// <summary>
-        /// Waveではない音声ファイルをWaveに変換する
-        /// </summary>
-        private bool AudioToWaveConvert()
+        private enum AtracLoadMode { DecodeOnly, DecodeImmediately, Preview, EncodeSource }
+
+        private static AtracLoadMode GetAtracLoadMode()
         {
-            if (walkmanToolStripMenuItem.Checked)
-            {
-                walkmanToolStripMenuItem.Checked = false;
-            }
-            if (Common.Generic.IsWave != true && Common.Generic.IsATRAC != true)
-            {
-                string TempAudioDir;
-                if (Directory.Exists(Directory.GetCurrentDirectory() + @"\_tempAudio"))
-                {
-                    TempAudioDir = Directory.GetCurrentDirectory() + @"\_tempAudio";
-                }
-                else
-                {
-                    Directory.CreateDirectory(Directory.GetCurrentDirectory() + @"\_tempAudio");
-                    TempAudioDir = Directory.GetCurrentDirectory() + @"\_tempAudio";
-                }
-
-                if (Common.Generic.OpenFilePaths.Length == 1) // 単一ファイル
-                {
-                    if (bool.Parse(Config.Entry["FixedConvert"].Value)) // Fix
-                    {
-                        FileInfo file = new(Common.Generic.OpenFilePaths[0]);
-                        Common.Generic.WTAmethod = (Constants.WTAType)Utils.GetInt("ConvertType", 0);//int.Parse(Config.Entry["ConvertType"].Value);
-
-                        //Common.Generic.SavePath = file.Directory + @"\" + file.Name + @".wav";
-                        Common.Generic.SavePath = TempAudioDir + @"\" + file.Name.Replace(file.Extension, "") + @".wav";
-                        Common.Generic.ProgressMax = 1;
-
-                        Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                        Form formProgress = new FormProgress();
-                        formProgress.ShowDialog();
-                        formProgress.Dispose();
-
-                        if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
-                        {
-                            Generic.IsATWCancelled = true;
-                            Common.Generic.cts.Dispose();
-                            MessageBox.Show(Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                            ResetStatus();
-                            return false;
-                        }
-
-                        FileInfo fi = new(Common.Generic.SavePath);
-                        if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
-                        {
-                            if (File.Exists(Common.Generic.InputJobs[0].WorkPath))
-                            {
-                                // UI表示は元ファイル名（ハッシュ無し）
-                                label_Filepath.Text = Common.Generic.InputJobs[0].OriginPath;
-
-                                // ★最終出力名は Origin 由来（ハッシュ無し）
-                                string originBase = Path.GetFileNameWithoutExtension(Common.Generic.InputJobs[0].OriginPath);
-                                string destName = $"{originBase}{Utils.ATWSuffix()}.wav";
-                                string destPath = Path.Combine(TempAudioDir, destName);
-
-                                // 同名衝突は (2) 方式で回避（ハッシュは付けない）
-                                destPath = Common.Utils.MakeUniquePath(destPath);
-
-                                // _temp の実ファイル（ハッシュ付きでもOK）を移動
-                                File.Move(Common.Generic.InputJobs[0].WorkPath, destPath);
-
-                                // WorkPath を最終出力に更新（以後はハッシュ無し名になる）
-                                Common.Generic.InputJobs[0].WorkPath = destPath;
-
-                                // OpenFilePaths へ反映（後続処理は WAV を参照する）
-                                Common.Generic.SyncPathsFromInputJobs();
-
-                                // _temp 掃除
-                                Common.Utils.DeleteDirectoryFiles(Path.Combine(Directory.GetCurrentDirectory(), "_temp"));
-                            }
-                            else
-                            {
-                                ResetStatus();
-                                MessageBox.Show(Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption,
-                                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return false;
-                            }
-
-                            if (!Generic.IsMiniDisc)
-                            switch (Common.Generic.WTAmethod)
-                            {
-                                case Constants.WTAType.Hz44100:
-                                    Config.Entry["ATRAC3_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "0";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 0;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                    break;
-                                case Constants.WTAType.Hz48000:
-                                    Config.Entry["ATRAC3_Console"].Value = "1";
-                                    Config.Entry["ToolStrip"].Value = "0";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 0;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                    break;
-                                case Constants.WTAType.Hz8000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz12000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz16000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz24000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz32000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                            }
-                            return true;
-                        }
-                        else // Error
-                        {
-                            ResetStatus();
-                            Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                            MessageBox.Show(Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            return false;
-                        }
-                    }
-                    else // normal
-                    {
-                        FileInfo file = new(Common.Generic.OpenFilePaths[0]);
-                        //using Form formAtWST = new FormAtWSelectTarget();
-                        //DialogResult dr = formAtWST.ShowDialog();
-                        WindowATWSelectTarget WATWST = new();
-                        WpfWindowRegistry.Register(WATWST);
-                        bool? dr = WATWST.ShowDialog();
-
-                        //if (dr != DialogResult.Cancel && dr != DialogResult.None)
-                        if (dr != false && dr != null)
-                        {
-                            //Common.Generic.SavePath = file.Directory + @"\" + file.Name + @".wav";
-                            Common.Generic.SavePath = TempAudioDir + @"\" + file.Name + @".wav";
-                            Common.Generic.ProgressMax = 1;
-
-                            Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                            Form formProgress = new FormProgress();
-                            formProgress.ShowDialog();
-                            formProgress.Dispose();
-
-                            if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
-                            {
-                                Generic.IsATWCancelled = true;
-                                Common.Generic.cts.Dispose();
-                                MessageBox.Show(Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                ResetStatus();
-                                return false;
-                            }
-
-                            FileInfo fi = new(Common.Generic.SavePath);
-                            if (File.Exists(Directory.GetCurrentDirectory() + @"\_temp\" + fi.Name))
-                            {
-                                if (File.Exists(Common.Generic.InputJobs[0].WorkPath))
-                                {
-                                    // UI表示は元ファイル名（ハッシュ無し）
-                                    label_Filepath.Text = Common.Generic.InputJobs[0].OriginPath;
-
-                                    // ★最終出力名は Origin 由来（ハッシュ無し）
-                                    string originBase = Path.GetFileNameWithoutExtension(Common.Generic.InputJobs[0].OriginPath);
-                                    string destName = $"{originBase}{Utils.ATWSuffix()}.wav";
-                                    string destPath = Path.Combine(TempAudioDir, destName);
-
-                                    // 同名衝突は (2) 方式で回避（ハッシュは付けない）
-                                    destPath = Common.Utils.MakeUniquePath(destPath);
-
-                                    // _temp の実ファイル（ハッシュ付きでもOK）を移動
-                                    File.Move(Common.Generic.InputJobs[0].WorkPath, destPath);
-
-                                    // WorkPath を最終出力に更新（以後はハッシュ無し名になる）
-                                    Common.Generic.InputJobs[0].WorkPath = destPath;
-
-                                    // OpenFilePaths へ反映（後続処理は WAV を参照する）
-                                    Common.Generic.SyncPathsFromInputJobs();
-
-                                    // _temp 掃除
-                                    Common.Utils.DeleteDirectoryFiles(Path.Combine(Directory.GetCurrentDirectory(), "_temp"));
-                                }
-                                else
-                                {
-                                    ResetStatus();
-                                    MessageBox.Show(Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption,
-                                        MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    return false;
-                                }
-
-                                if (!Generic.IsMiniDisc)
-                                switch (Common.Generic.WTAmethod)
-                                {
-                                    case Constants.WTAType.Hz44100:
-                                        Config.Entry["ATRAC3_Console"].Value = "0";
-                                        Config.Entry["ToolStrip"].Value = "0";
-                                        Config.Save(xmlpath);
-                                        Common.Generic.ATRACFlag = 0;
-                                        aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                        aTRAC9ToolStripMenuItem.Checked = false;
-                                        toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                        break;
-                                    case Constants.WTAType.Hz48000:
-                                        Config.Entry["ATRAC3_Console"].Value = "1";
-                                        Config.Entry["ToolStrip"].Value = "0";
-                                        Config.Save(xmlpath);
-                                        Common.Generic.ATRACFlag = 0;
-                                        aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                        aTRAC9ToolStripMenuItem.Checked = false;
-                                        toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                        break;
-                                    case Constants.WTAType.Hz12000:
-                                        Config.Entry["ATRAC9_Console"].Value = "0";
-                                        Config.Entry["ToolStrip"].Value = "1";
-                                        Config.Save(xmlpath);
-                                        Common.Generic.ATRACFlag = 1;
-                                        aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                        aTRAC9ToolStripMenuItem.Checked = true;
-                                        toolStripDropDownButton_EF.Text = "ATRAC9";
-                                        break;
-                                    case Constants.WTAType.Hz24000:
-                                        Config.Entry["ATRAC9_Console"].Value = "0";
-                                        Config.Entry["ToolStrip"].Value = "1";
-                                        Config.Save(xmlpath);
-                                        Common.Generic.ATRACFlag = 1;
-                                        aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                        aTRAC9ToolStripMenuItem.Checked = true;
-                                        toolStripDropDownButton_EF.Text = "ATRAC9";
-                                        break;
-                                }
-                                return true;
-                            }
-                            else // Error
-                            {
-                                ResetStatus();
-                                Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-                                MessageBox.Show(Localization.ConvertErrorCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return false;
-                            }
-                        }
-                        else
-                        {
-                            Generic.IsATW = false;
-                            ResetStatus();
-                            return false;
-                        }
-                    }
-                }
-                else // 複数ファイル
-                {
-                    // 念のため：InputJobs が未構築なら構築する
-                    if (Common.Generic.InputJobs.Count == 0)
-                    {
-                        Common.Generic.BuildInputJobsFromPaths(Common.Generic.OpenFilePaths, Common.Generic.OriginOpenFilePaths);
-                    }
-
-                    // 念のため：長さ不一致は即エラー（ズレたまま進む方が危険）
-                    if (Common.Generic.InputJobs.Count != Common.Generic.OpenFilePaths.Length)
-                    {
-                        MessageBox.Show("Internal error: InputJobs and OpenFilePaths length mismatch.", "Error",
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return false;
-                    }
-
-                    Generic.IsOpenMulti = true;
-                    if (bool.Parse(Config.Entry["FixedConvert"].Value)) // Fix
-                    {
-                        //FileInfo fp = new(Common.Generic.OpenFilePaths[0]);
-                        Common.Generic.WTAmethod = (Constants.WTAType)Utils.GetInt("ConvertType", 0);
-
-                        Common.Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
-
-                        Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                        Form formProgress = new FormProgress();
-                        formProgress.ShowDialog();
-                        formProgress.Dispose();
-
-                        if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
-                        {
-                            Generic.IsATWCancelled = true;
-                            Common.Generic.cts.Dispose();
-                            MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                            ResetStatus();
-                            return false;
-                        }
-
-                        label_Filepath.Text = Generic.OpenFilePaths[0];
-
-                        for (int i = 0; i < Common.Generic.InputJobs.Count; i++)
-                        {
-                            // _temp 内の実ファイル（ハッシュ付きでもOK）
-                            string tempWav = Common.Generic.InputJobs[i].WorkPath;
-                            if (!File.Exists(tempWav))
-                            {
-                                MessageBox.Show(this, $"Temp wav not found: {tempWav}", "Error",
-                                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                return false;
-                            }
-
-                            // ★最終出力名は Origin から作る（ハッシュ無し）
-                            string originBase = Path.GetFileNameWithoutExtension(Common.Generic.InputJobs[i].OriginPath);
-                            string destName = $"{originBase}{Utils.ATWSuffix()}.wav";  // 例: song_atw.wav
-                            string dest = Path.Combine(TempAudioDir, destName);
-
-                            // 同名衝突は "(2)" などで回避（ハッシュは付けない）
-                            dest = Common.Utils.MakeUniquePath(dest);
-
-                            File.Move(tempWav, dest);
-
-                            // WorkPath を最終出力へ更新（以後はハッシュ無し名になる）
-                            Common.Generic.InputJobs[i].WorkPath = dest;
-                        }
-
-                        Generic.SyncPathsFromInputJobs();
-
-                        Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-
-                        if (!Generic.IsMiniDisc)
-                        switch (Common.Generic.WTAmethod)
-                        {
-                            case Constants.WTAType.Hz44100:
-                                Config.Entry["ATRAC3_Console"].Value = "0";
-                                Config.Entry["ToolStrip"].Value = "0";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 0;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                aTRAC9ToolStripMenuItem.Checked = false;
-                                toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                break;
-                            case Constants.WTAType.Hz48000:
-                                Config.Entry["ATRAC3_Console"].Value = "1";
-                                Config.Entry["ToolStrip"].Value = "0";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 0;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                aTRAC9ToolStripMenuItem.Checked = false;
-                                toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                break;
-                            case Constants.WTAType.Hz8000:
-                                Config.Entry["ATRAC9_Console"].Value = "0";
-                                Config.Entry["ToolStrip"].Value = "1";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = true;
-                                toolStripDropDownButton_EF.Text = "ATRAC9";
-                                break;
-                            case Constants.WTAType.Hz12000:
-                                Config.Entry["ATRAC9_Console"].Value = "0";
-                                Config.Entry["ToolStrip"].Value = "1";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = true;
-                                toolStripDropDownButton_EF.Text = "ATRAC9";
-                                break;
-                            case Constants.WTAType.Hz16000:
-                                Config.Entry["ATRAC9_Console"].Value = "0";
-                                Config.Entry["ToolStrip"].Value = "1";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = true;
-                                toolStripDropDownButton_EF.Text = "ATRAC9";
-                                break;
-                            case Constants.WTAType.Hz24000:
-                                Config.Entry["ATRAC9_Console"].Value = "0";
-                                Config.Entry["ToolStrip"].Value = "1";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = true;
-                                toolStripDropDownButton_EF.Text = "ATRAC9";
-                                break;
-                            case Constants.WTAType.Hz32000:
-                                Config.Entry["ATRAC9_Console"].Value = "0";
-                                Config.Entry["ToolStrip"].Value = "1";
-                                Config.Save(xmlpath);
-                                Common.Generic.ATRACFlag = 1;
-                                aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                aTRAC9ToolStripMenuItem.Checked = true;
-                                toolStripDropDownButton_EF.Text = "ATRAC9";
-                                break;
-                        }
-
-                        FileInfo fisize = new(label_Filepath.Text);
-                        long FS = fisize.Length;
-                        label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FS / 1024, FS);
-
-                        return true;
-                    }
-                    else // normal
-                    {
-                        //FileInfo fp = new(Common.Generic.OpenFilePaths[0]);
-                        //using Form formAtWST = new FormAtWSelectTarget();
-                        //DialogResult dr = formAtWST.ShowDialog();
-                        WindowATWSelectTarget WATWST = new();
-                        WpfWindowRegistry.Register(WATWST);
-                        bool? dr = WATWST.ShowDialog();
-
-                        //if (dr != DialogResult.Cancel && dr != DialogResult.None)
-                        if (dr != false && dr != null)
-                        {
-                            Common.Generic.ProgressMax = Common.Generic.OpenFilePaths.Length;
-
-                            Common.Generic.ProcessFlag = Constants.ProcessType.AudioToWave;
-
-                            Form formProgress = new FormProgress();
-                            formProgress.ShowDialog();
-                            formProgress.Dispose();
-
-                            if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
-                            {
-                                Generic.IsATWCancelled = true;
-                                Common.Generic.cts.Dispose();
-                                MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                ResetStatus();
-                                return false;
-                            }
-
-                            label_Filepath.Text = Generic.OpenFilePaths[0];
-
-                            for (int i = 0; i < Common.Generic.InputJobs.Count; i++)
-                            {
-                                // _temp 内の実ファイル（ハッシュ付きでもOK）
-                                string tempWav = Common.Generic.InputJobs[i].WorkPath;
-                                if (!File.Exists(tempWav))
-                                {
-                                    MessageBox.Show(this, $"Temp wav not found: {tempWav}", "Error",
-                                        MessageBoxButtons.OK, MessageBoxIcon.Error);
-                                    return false;
-                                }
-
-                                // ★最終出力名は Origin から作る（ハッシュ無し）
-                                string originBase = Path.GetFileNameWithoutExtension(Common.Generic.InputJobs[i].OriginPath);
-                                string destName = $"{originBase}{Utils.ATWSuffix()}.wav";  // 例: song_atw.wav
-                                string dest = Path.Combine(TempAudioDir, destName);
-
-                                // 同名衝突は "(2)" などで回避（ハッシュは付けない）
-                                dest = Common.Utils.MakeUniquePath(dest);
-
-                                File.Move(tempWav, dest);
-
-                                // WorkPath を最終出力へ更新（以後はハッシュ無し名になる）
-                                Common.Generic.InputJobs[i].WorkPath = dest;
-                            }
-                            Generic.SyncPathsFromInputJobs();
-
-                            Common.Utils.DeleteDirectoryFiles(Directory.GetCurrentDirectory() + @"\_temp");
-
-                            if (!Generic.IsMiniDisc)
-                            switch (Common.Generic.WTAmethod)
-                            {
-                                case Constants.WTAType.Hz44100:
-                                    Config.Entry["ATRAC3_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "0";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 0;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                    break;
-                                case Constants.WTAType.Hz48000:
-                                    Config.Entry["ATRAC3_Console"].Value = "1";
-                                    Config.Entry["ToolStrip"].Value = "0";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 0;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = true;
-                                    aTRAC9ToolStripMenuItem.Checked = false;
-                                    toolStripDropDownButton_EF.Text = "ATRAC3 / ATRAC3+";
-                                    break;
-                                case Constants.WTAType.Hz8000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz12000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz16000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz24000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                                case Constants.WTAType.Hz32000:
-                                    Config.Entry["ATRAC9_Console"].Value = "0";
-                                    Config.Entry["ToolStrip"].Value = "1";
-                                    Config.Save(xmlpath);
-                                    Common.Generic.ATRACFlag = 1;
-                                    aTRAC3ATRAC3ToolStripMenuItem.Checked = false;
-                                    aTRAC9ToolStripMenuItem.Checked = true;
-                                    toolStripDropDownButton_EF.Text = "ATRAC9";
-                                    break;
-                            }
-
-                            FileInfo fisize = new(label_Filepath.Text);
-                            long FS = fisize.Length;
-                            label_Sizetxt.Text = string.Format(Localization.FileSizeCaption, FS / 1024, FS);
-
-                            return true;
-                        }
-                        else
-                        {
-                            Generic.IsATW = false;
-                            ResetStatus();
-                            return false;
-                        }
-                    }
-
-                }
-            }
-            else
-            {
-                return false;
-            }
+            if (Utils.GetBool("FasterATRAC")) return AtracLoadMode.DecodeImmediately;
+            if (Utils.GetBool("PlaybackATRAC", true)) return AtracLoadMode.Preview;
+            return Utils.GetBool("ATRACEncodeSource") ? AtracLoadMode.EncodeSource : AtracLoadMode.DecodeOnly;
         }
 
-        /// <summary>
-        /// ファイル形式に応じて動作を変更
-        /// </summary>
-        /// <param name="IsEncode">エンコード対象か否か</param>
-        /// <param name="IsNotWave">Waveファイルか否か</param>
-        private void FormatSorter(bool IsEncode, bool IsNotWave = false, bool IsMiniDiscAtrac1 = false, bool IsWalkmanOma = false)
+        private void SetEncodingControls(bool enabled)
         {
-            Generic.IsMiniDiscAtrac1Input = !IsEncode && IsMiniDiscAtrac1;
-            Generic.IsWalkmanOmaInput = !IsEncode && IsWalkmanOma;
-            if (IsEncode != false)
+            toolStripDropDownButton_EF.Enabled = enabled;
+            toolStripDropDownButton_EF.Visible = enabled;
+            toolStripStatusLabel_EncMethod.Enabled = enabled;
+            toolStripStatusLabel_EncMethod.Visible = enabled;
+            button_Decode.Enabled = !enabled;
+            button_Encode.Enabled = enabled;
+            if (enabled) UpdateNus3BankEncodeMenuAvailability();
+        }
+
+        private void ShowEncodingPreview(bool converted)
+        {
+            if (converted)
             {
-                if (IsNotWave != true) // Wave
-                {
-                    Common.Generic.IsWave = true;
-                    Common.Generic.IsATRAC = false;
-                    Generic.IsATW = false;
-                    ActivateOrDeactivateLPC(true);
-                    label_Formattxt.Text = Localization.WAVEFormatCaption;
-                    toolStripDropDownButton_EF.Enabled = true;
-                    toolStripDropDownButton_EF.Visible = true;
-                    toolStripStatusLabel_EncMethod.Enabled = true;
-                    toolStripStatusLabel_EncMethod.Visible = true;
-                    button_Decode.Enabled = false;
-                    button_Encode.Enabled = true;
-                    UpdateNus3BankEncodeMenuAvailability();
-                    CheckLPCException();
-                }
-                else // NotWave
+                toolStripStatusLabel_Status.ForeColor = Color.Green;
+                toolStripStatusLabel_Status.Text = Localization.ReadyCaption;
+            }
+            ActivateOrDeactivateLPC(true);
+            label_Formattxt.Text = converted ? Localization.WAVEConvertedFormatCaption : Localization.WAVEFormatCaption;
+            SetEncodingControls(true);
+            CheckLPCException();
+        }
+
+        private void FormatSorter(bool isEncode, bool convertToWave = false)
+        {
+            Generic.IsMiniDiscAtrac1Input = false;
+            Generic.IsWalkmanOmaInput = false;
+            Generic.IsWave = isEncode && !convertToWave;
+            Generic.IsATRAC = !isEncode;
+            Generic.IsATW = false;
+
+            if (isEncode)
+            {
+                if (convertToWave)
                 {
                     toolStripStatusLabel_Status.ForeColor = Color.Orange;
                     toolStripStatusLabel_Status.Text = Localization.InitializationCaption;
                     label_Formattxt.Text = Localization.InitializationCaption;
-                    Common.Generic.IsWave = false;
-                    Common.Generic.IsATRAC = false;
-                    Generic.IsATW = true;
-                    if (AudioToWaveConvert())
-                    {
-                        toolStripStatusLabel_Status.ForeColor = Color.Green;
-                        toolStripStatusLabel_Status.Text = Localization.ReadyCaption;
-                        ActivateOrDeactivateLPC(true);
-                        label_Formattxt.Text = Localization.WAVEConvertedFormatCaption;
-                        toolStripDropDownButton_EF.Enabled = true;
-                        toolStripDropDownButton_EF.Visible = true;
-                        toolStripStatusLabel_EncMethod.Enabled = true;
-                        toolStripStatusLabel_EncMethod.Visible = true;
-                        button_Decode.Enabled = false;
-                        button_Encode.Enabled = true;
-                        UpdateNus3BankEncodeMenuAvailability();
-                        CheckLPCException();
-                    }
-                    else
-                    {
-                        return;
-                    }
+                    if (!AudioToWaveConvert()) return;
                 }
+                ShowEncodingPreview(convertToWave);
             }
-            else // ATRAC
+            else
             {
                 Config.Load(xmlpath);
-
-                if (IsMiniDiscAtrac1)
+                var mode = GetAtracLoadMode();
+                if (mode == AtracLoadMode.EncodeSource)
                 {
-                    bool playMiniDisc = Utils.GetBool("PlaybackMiniDisc", true);
+                    toolStripStatusLabel_Status.Text = Localization.InitializationCaption;
+                    label_Formattxt.Text = Localization.InitializationCaption;
+                }
+                else
+                {
                     panel_Main.BackgroundImage = Resources.SIE;
-                    Common.Generic.IsWave = false;
-                    Common.Generic.IsATRAC = true;
-                    Generic.IsATW = false;
-                    toolStripDropDownButton_EF.Enabled = false;
-                    toolStripDropDownButton_EF.Visible = false;
-                    toolStripStatusLabel_EncMethod.Enabled = false;
-                    toolStripStatusLabel_EncMethod.Visible = false;
-                    button_Decode.Enabled = true;
-                    button_Encode.Enabled = false;
-
-                    if (playMiniDisc)
-                    {
-                        if (PlaybackATRACConvert())
-                        {
-                            Generic.IsPlaybackATRAC = true;
-                            ActivateOrDeactivateLPC(true);
-                            CheckLPCException();
-                        }
-                        else
-                        {
-                            ResetStatus();
-                            return;
-                        }
-                    }
-
-                    ApplyUnsupportedEncodeLoopRestrictions();
-                    UpdateConversionButtonText();
-                    return;
+                    SetEncodingControls(false);
                 }
 
-                // OMA must first be converted to a real PCM WAV for FormLPC.
-                // The faster ATRAC path bypasses that preview conversion.
-                bool faster_atrac = !Generic.IsWalkmanOmaInput && bool.Parse(Config.Entry["FasterATRAC"].Value);
-                bool play_atrac = bool.Parse(Config.Entry["PlaybackATRAC"].Value);
-                bool encodesource_atrac = bool.Parse(Config.Entry["ATRACEncodeSource"].Value);
-
-                if (faster_atrac && play_atrac)
+                if (mode == AtracLoadMode.DecodeImmediately)
                 {
-                    panel_Main.BackgroundImage = Resources.SIE;
-                    Common.Generic.IsWave = false;
-                    Common.Generic.IsATRAC = true;
-                    Generic.IsATW = false;
-                    toolStripDropDownButton_EF.Enabled = false;
-                    toolStripDropDownButton_EF.Visible = false;
-                    toolStripStatusLabel_EncMethod.Enabled = false;
-                    toolStripStatusLabel_EncMethod.Visible = false;
-                    button_Decode.Enabled = true;
-                    button_Encode.Enabled = false;
                     button_Decode.PerformClick();
                 }
-                else if (!faster_atrac && play_atrac)
+                else if (mode is AtracLoadMode.Preview or AtracLoadMode.EncodeSource)
                 {
-                    panel_Main.BackgroundImage = Resources.SIE;
-                    Common.Generic.IsWave = false;
-                    Common.Generic.IsATRAC = true;
-                    Generic.IsATW = false;
-                    toolStripDropDownButton_EF.Enabled = false;
-                    toolStripDropDownButton_EF.Visible = false;
-                    toolStripStatusLabel_EncMethod.Enabled = false;
-                    toolStripStatusLabel_EncMethod.Visible = false;
-                    button_Decode.Enabled = true;
-                    button_Encode.Enabled = false;
-                    if (PlaybackATRACConvert())
+                    if (!PlaybackATRACConvert())
+                    {
+                        ResetStatus();
+                        return;
+                    }
+                    if (mode == AtracLoadMode.EncodeSource)
+                        ShowEncodingPreview(converted: true);
+                    else
                     {
                         Generic.IsPlaybackATRAC = true;
                         ActivateOrDeactivateLPC(true);
                         CheckLPCException();
                     }
-                    else
-                    {
-                        ResetStatus();
-                        return;
-                    }
-                }
-                else if (faster_atrac && !play_atrac)
-                {
-                    panel_Main.BackgroundImage = Resources.SIE;
-                    Common.Generic.IsWave = false;
-                    Common.Generic.IsATRAC = true;
-                    Generic.IsATW = false;
-                    toolStripDropDownButton_EF.Enabled = false;
-                    toolStripDropDownButton_EF.Visible = false;
-                    toolStripStatusLabel_EncMethod.Enabled = false;
-                    toolStripStatusLabel_EncMethod.Visible = false;
-                    button_Decode.Enabled = true;
-                    button_Encode.Enabled = false;
-                    button_Decode.PerformClick();
-                }
-                else
-                {
-                    if (encodesource_atrac) // ATRACをエンコード用ソースとして読み込み
-                    {
-                        toolStripStatusLabel_Status.Text = Localization.InitializationCaption;
-                        label_Formattxt.Text = Localization.InitializationCaption;
-                        Common.Generic.IsWave = false;
-                        Common.Generic.IsATRAC = true;
-                        Generic.IsATW = false;
-                        if (PlaybackATRACConvert())
-                        {
-                            toolStripStatusLabel_Status.ForeColor = Color.Green;
-                            toolStripStatusLabel_Status.Text = Localization.ReadyCaption;
-                            ActivateOrDeactivateLPC(true);
-                            label_Formattxt.Text = Localization.WAVEConvertedFormatCaption;
-                            toolStripDropDownButton_EF.Enabled = true;
-                            toolStripDropDownButton_EF.Visible = true;
-                            toolStripStatusLabel_EncMethod.Enabled = true;
-                            toolStripStatusLabel_EncMethod.Visible = true;
-                            button_Decode.Enabled = false;
-                            button_Encode.Enabled = true;
-                            UpdateNus3BankEncodeMenuAvailability();
-                            CheckLPCException();
-                        }
-                        else
-                        {
-                            ResetStatus();
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        panel_Main.BackgroundImage = Resources.SIE;
-                        Common.Generic.IsWave = false;
-                        Common.Generic.IsATRAC = true;
-                        Generic.IsATW = false;
-                        toolStripDropDownButton_EF.Enabled = false;
-                        toolStripDropDownButton_EF.Visible = false;
-                        toolStripStatusLabel_EncMethod.Enabled = false;
-                        toolStripStatusLabel_EncMethod.Visible = false;
-                        button_Decode.Enabled = true;
-                        button_Encode.Enabled = false;
-                        if (bool.Parse(Config.Entry["PlaybackATRAC"].Value))
-                        {
-                            if (PlaybackATRACConvert())
-                            {
-                                Generic.IsPlaybackATRAC = true;
-                                ActivateOrDeactivateLPC(true);
-                                CheckLPCException();
-                            }
-                            else
-                            {
-                                ResetStatus();
-                                return;
-                            }
-                        }
-                    }
-
                 }
                 ApplyUnsupportedEncodeLoopRestrictions();
             }
@@ -6869,9 +3961,7 @@ namespace ATRACTool_Reloaded
                         ? Common.Generic.InputJobs[0].OriginPath
                         : Common.Generic.OpenFilePaths[0];
 
-                // Keep a unique preview path. OMA uses a real .wav name so
-                // TraConv and FormLPC agree on the generated file.
-                string previewExtension = Generic.IsWalkmanOmaInput ? ".wav" : ".ata";
+                string previewExtension = ".ata";
                 Common.Generic.pATRACSavePath = Common.Utils.MakeTempUniquePath(tempDir, originKey, 0, previewExtension);
 
                 Generic.pATRACOpenFilePaths = new[] { Common.Generic.pATRACSavePath };
@@ -6888,8 +3978,8 @@ namespace ATRACTool_Reloaded
             Generic.IsPlaybackConversion = true;
             try
             {
-                Form formProgress = new FormProgress();
-                formProgress.ShowDialog();
+                FormProgress formProgress = new FormProgress();
+                formProgress.ShowDialog(this);
                 formProgress.Dispose();
             }
             finally
@@ -6897,10 +3987,9 @@ namespace ATRACTool_Reloaded
                 Generic.IsPlaybackConversion = false;
             }
 
-            if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested) // 中断
+            if (Common.Generic.Result == false || Generic.cts.IsCancellationRequested)
             {
-                Common.Generic.cts.Dispose();
-                MessageBox.Show(this, Localization.CancelledCaption, Localization.MSGBoxAbortedCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ShowConversionFailure(encoding: false);
                 Common.Utils.DeleteDirectoryFiles(tempDir);
                 return false;
             }
@@ -7064,131 +4153,31 @@ namespace ATRACTool_Reloaded
 
         private void ActivateOrDeactivateLPC(bool flag)
         {
-            bool playbackEnabled = Generic.IsMiniDiscAtrac1Input
-                ? Utils.GetBool("PlaybackMiniDisc", true)
-                : Utils.GetBool("PlaybackATRAC", false);
-            if (playbackEnabled)
+            if (Generic.OpenFilePaths == null) return;
+            if (!flag)
             {
-                if (Generic.OpenFilePaths is null) { return; }
-                if (flag)
-                {
-                    if (!TryShowLpcPanel())
-                        return;
-                    if (!Generic.IsPlaybackATRAC)
-                    {
-                        if (Common.Generic.IsWalkman)
-                        {
-                            FormLPC.FormLPCInstance.LoopCheckEnable = false;
-                        }
-                        if (!bool.Parse(Config.Entry["DisablePreviewWarning"].Value))
-                        {
-                            if (!Common.Generic.IsWalkman)
-                            {
-                                if (Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound)
-                                {
-                                    if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
-                                    {
-                                        FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3/ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                        MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                    }
-                                    else
-                                    {
-                                        FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                        MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                    }
-
-                                }
-                                else
-                                {
-                                    if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
-                                    {
-                                        FormLPC.FormLPCInstance.CautionLabel = "[ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                        MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                    }
-                                    else
-                                    {
-                                        if (Generic.lpcreate)
-                                        {
-                                            FormLPC.FormLPCInstance.CautionLabel = "LPC Enabled. The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                        }
-                                        else
-                                        {
-                                            FormLPC.FormLPCInstance.CautionLabel = string.Empty;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                    }
-                    else
-                    {
-                        Generic.IsPlaybackATRAC = false;
-                    }
-                }
-                else
-                {
-                    CloseLpcPanelForCleanup();
-                }
+                CloseLpcPanelForCleanup();
+                return;
             }
-            else
+            if (Generic.IsMiniDiscAtrac1Input || Generic.IsWalkmanOmaInput) return;
+            bool playbackEnabled = Utils.GetBool("PlaybackATRAC");
+            if (!TryShowLpcPanel() || FLPC is not { IsDisposed: false } preview) return;
+
+            if (playbackEnabled && Generic.IsPlaybackATRAC)
             {
-                if (Generic.OpenFilePaths is null) { return; }
-                if (flag)
-                {
-                    if (!TryShowLpcPanel())
-                        return;
-
-                    if (Common.Generic.IsWalkman)
-                    {
-                        FormLPC.FormLPCInstance.LoopCheckEnable = false;
-                    }
-                    if (!bool.Parse(Config.Entry["DisablePreviewWarning"].Value))
-                    {
-                        if (!Common.Generic.IsWalkman)
-                        {
-                            if (Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound)
-                            {
-                                if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
-                                {
-                                    FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3/ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                    MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                }
-                                else
-                                {
-                                    FormLPC.FormLPCInstance.CautionLabel = "[ATRAC3] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                    MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                }
-
-                            }
-                            else
-                            {
-                                if (Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
-                                {
-                                    FormLPC.FormLPCInstance.CautionLabel = "[ATRAC9] Caution: The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                    MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                }
-                                else
-                                {
-                                    if (Generic.lpcreate)
-                                    {
-                                        FormLPC.FormLPCInstance.CautionLabel = "LPC Enabled. The settings made on this screen are for confirmation only and will not be reflected in the actual output.";
-                                    }
-                                    else
-                                    {
-                                        FormLPC.FormLPCInstance.CautionLabel = string.Empty;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                }
-                else
-                {
-                    CloseLpcPanelForCleanup();
-                }
+                Generic.IsPlaybackATRAC = false;
+                return;
             }
+            if (Generic.IsWalkman)
+            {
+                preview.LoopCheckEnable = false;
+                return;
+            }
+
+            ApplyPreviewCaution(preview, refreshing: false);
+            if (Generic.IsAT3LoopPoint || Generic.IsAT3LoopSound || Generic.IsAT9LoopPoint || Generic.IsAT9LoopSound)
+                MessageBox.Show(this, Localization.PreviewWarningCaption, Localization.MSGBoxWarningCaption,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private void CheckLPCException()
@@ -7203,63 +4192,19 @@ namespace ATRACTool_Reloaded
 
         public static void SetMetaDatas()
         {
-            if (Generic.OpenFilePaths is null)
-                return;
+            if (!Generic.IsATRAC || Generic.OpenFilePaths is not { Length: > 0 } paths ||
+                FormLPC.FormLPCInstance is not { IsDisposed: false } lpc) return;
 
-            FormLPC? lpc = FormLPC.FormLPCInstance;
-            if (lpc is null || lpc.IsDisposed)
-                return;
+            int[] loop = new int[2];
+            uint position = lpc.ButtonPosition;
+            Generic.IsATRACLooped = paths.Length == 1
+                ? Utils.GetATRACLooped(Generic.ATRACMetadataBuffers, loop)
+                : position > 0 && Utils.GetATRACLoopedMulti(Generic.pATRACOpenFilePaths,
+                    Generic.ATRACMultiMetadataBuffer, loop, position - 1);
+            if (!Generic.IsATRACLooped) return;
 
-            if (Generic.IsATRAC && Generic.OpenFilePaths.Length == 1)
-            {
-                int[] loopbuf = new int[2];
-                if (Utils.GetATRACLooped(Generic.ATRACMetadataBuffers, loopbuf))
-                {
-                    Generic.IsATRACLooped = true;
-                    FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = true;
-                    FormLPC.FormLPCInstance.BufferLoopPosition = loopbuf;
-                }
-                else
-                {
-                    Generic.IsATRACLooped = false;
-                }
-                // UI META Labels
-            }
-            else if (Generic.IsATRAC && Generic.IsLPCStreamingReloaded || Generic.IsATRAC && Generic.OpenFilePaths.Length > 1)
-            {
-                uint pos = FormLPC.FormLPCInstance.ButtonPosition;
-                //bool looped = Utils.SearchATRACSampleChunk(Generic.pATRACOpenFilePaths[pos - 1]);
-                int[] data = new int[2];
-                if (Utils.GetATRACLoopedMulti(Generic.pATRACOpenFilePaths, Generic.ATRACMultiMetadataBuffer, data, pos - 1))
-                {
-                    Generic.IsATRACLooped = true;
-                    FormLPC.FormLPCInstance.checkBox_LoopEnable.Checked = true;
-                    FormLPC.FormLPCInstance.BufferLoopPosition = data;
-                }
-                else
-                {
-                    Generic.IsATRACLooped = false;
-                }
-                // UI META Labels
-            }
-            else if (!Generic.IsATRAC && Generic.IsLPCStreamingReloaded && Generic.OpenFilePaths.Length > 1)
-            {
-                uint pos = FormLPC.FormLPCInstance.ButtonPosition;
-                // UI Labels (Not META)
-            }
-            else
-            {
-                /*label_Filename.Text = "FILE_NAME: " + GetFileName(OriginalPaths[0]);
-                label_OrigFilepath.Text = "FILE_PATH: " + OriginalPaths[0];
-                label_id.Text = "STREAM_ID: -";
-                label_NStream.Text = "NUMBER_OF_STREAMS: -";
-                label_Totalstream.Text = "STREAM_TOTAL: " + GetStreamTotals(OpenFilePaths[0]).ToString() + " (FILE_SIZE: " + GetFileSize(OpenFilePaths[0]).ToString() + " )";
-                label_lsPosition.Text = "LOOP_START: -";
-                label_lePosition.Text = "LOOP_END: -";
-                label_Volume_Info.Text = "VOLUME: -";
-                label_Channel_Info.Text = "CHANNELS: -";
-                label_Samplerate_Info.Text = "SAMPLE_LATES: -";*/
-            }
+            lpc.checkBox_LoopEnable.Checked = true;
+            lpc.BufferLoopPosition = loop;
         }
 
         private void label_NotReaded_Click(object sender, EventArgs e)
@@ -7394,41 +4339,7 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            switch (lpc.SampleRate)
-            {
-                case 8000:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 8.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                case 12000:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 12.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                case 16000:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 16.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                case 24000:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 24.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                case 32000:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 32.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                case 44100:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 44.1, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                case 48000:
-                    lpc.customTrackBar_Start.Value = (int)Math.Round(loopStart / 48.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopStart.Value = lpc.customTrackBar_Start.Value;
-                    break;
-                default:
-                    break;
-            }
-
-            lpc.customTrackBar_Start.Invalidate();
+            lpc.SetLoopStartSamples(loopStart);
         }
 
         private void TextBox_LoopEnd_TextChanged(object sender, EventArgs e)
@@ -7458,41 +4369,12 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            switch (lpc.SampleRate)
-            {
-                case 8000:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 8.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                case 12000:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 12.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                case 16000:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 16.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                case 24000:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 24.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                case 32000:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 32.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                case 44100:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 44.1, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                case 48000:
-                    lpc.customTrackBar_End.Value = (int)Math.Round(loopEnd / 48.0, MidpointRounding.AwayFromZero);
-                    lpc.numericUpDown_LoopEnd.Value = lpc.customTrackBar_End.Value;
-                    break;
-                default:
-                    break;
-            }
+            lpc.SetLoopEndSamples(loopEnd);
+        }
 
-            lpc.customTrackBar_End.Invalidate();
+        private void groupBox_Loop_Enter(object sender, EventArgs e)
+        {
+
         }
     }
 }

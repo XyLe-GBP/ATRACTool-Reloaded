@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -260,36 +261,52 @@ namespace ATRACTool_Reloaded
             }));
         }
 
-        public void AppendLog(FormMain.DebugLogEntry entry)
+        private int _logFlushPending;
+
+        internal void ScheduleLogFlush(ConcurrentQueue<DebugLogEntry> queue)
         {
-            _logEntries.Enqueue(entry);
-
-            while (_logEntries.Count > MaxLogLines)
-            {
-                FormMain.DebugLogEntry oldEntry = _logEntries.Dequeue();
-                if (MatchesFilter(oldEntry))
-                    RemoveFirstLogBlock();
-            }
-
-            if (!MatchesFilter(entry))
-            {
+            if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref _logFlushPending, 1) != 0)
                 return;
-            }
 
-            AppendLogBlock(entry, scrollToEnd: true);
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                bool scroll = false;
+                try
+                {
+                    using (richText_Message.DeclareChangeBlock())
+                    {
+                        for (int i = 0; i < 100 && queue.TryDequeue(out var entry); i++)
+                            scroll |= AppendLog(entry);
+                    }
+                    if (scroll)
+                        richText_Message.ScrollToEnd();
+                }
+                finally
+                {
+                    // Recheck after clearing the flag in case a producer raced with this flush.
+                    Volatile.Write(ref _logFlushPending, 0);
+                    if (!queue.IsEmpty)
+                        ScheduleLogFlush(queue);
+                }
+            }));
         }
 
-        private void RemoveFirstLogBlock()
+        private bool AppendLog(DebugLogEntry entry)
         {
-            FlowDocument? document = richText_Message.Document;
-            Block? firstBlock = document?.Blocks.FirstBlock;
-            if (document is null || firstBlock is null)
-                return;
+            var blocks = richText_Message.Document.Blocks;
+            if (_logEntries.Count == MaxLogLines)
+            {
+                var expired = _logEntries.Dequeue();
+                if (MatchesFilter(expired) && blocks.FirstBlock is Block oldest)
+                    blocks.Remove(oldest);
+            }
 
-            if (firstBlock is Paragraph paragraph)
-                paragraph.Inlines.Clear();
+            _logEntries.Enqueue(entry);
+            if (!MatchesFilter(entry))
+                return false;
 
-            document.Blocks.Remove(firstBlock);
+            AppendLogBlock(entry);
+            return true;
         }
 
         private bool MatchesFilter(FormMain.DebugLogEntry entry)
@@ -305,31 +322,21 @@ namespace ATRACTool_Reloaded
 
         private void RebuildLogDocument()
         {
-            var doc = richText_Message.Document ??= new FlowDocument();
-            while (doc.Blocks.FirstBlock is Block firstBlock)
+            using (richText_Message.DeclareChangeBlock())
             {
-                if (firstBlock is Paragraph paragraph)
+                richText_Message.Document.Blocks.Clear();
+                foreach (DebugLogEntry entry in _logEntries)
                 {
-                    paragraph.Inlines.Clear();
-                }
-
-                doc.Blocks.Remove(firstBlock);
-            }
-
-            foreach (FormMain.DebugLogEntry entry in _logEntries)
-            {
-                if (MatchesFilter(entry))
-                {
-                    AppendLogBlock(entry, scrollToEnd: false);
+                    if (MatchesFilter(entry))
+                        AppendLogBlock(entry);
                 }
             }
-
             richText_Message.ScrollToEnd();
         }
 
-        private void AppendLogBlock(FormMain.DebugLogEntry entry, bool scrollToEnd)
+        private void AppendLogBlock(DebugLogEntry entry)
         {
-            var doc = richText_Message.Document ??= new FlowDocument();
+            var doc = richText_Message.Document;
 
             // 1行=1 Paragraph にする（行ごとの色分けが容易）
             var p = new Paragraph
@@ -363,24 +370,6 @@ namespace ATRACTool_Reloaded
             p.Inlines.Add(msgRun);
 
             doc.Blocks.Add(p);
-
-            // 行数制限（増えすぎ防止）
-            while (doc.Blocks.Count > MaxLogLines)
-            {
-                Block? firstBlock = doc.Blocks.FirstBlock;
-                if (firstBlock is null)
-                    break;
-
-                if (firstBlock is Paragraph paragraph)
-                    paragraph.Inlines.Clear();
-
-                doc.Blocks.Remove(firstBlock);
-            }
-
-            if (scrollToEnd)
-            {
-                richText_Message.ScrollToEnd();
-            }
         }
 
         private void LoadDebugOptions()

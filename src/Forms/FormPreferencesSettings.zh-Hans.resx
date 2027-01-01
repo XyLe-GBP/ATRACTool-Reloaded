@@ -284,16 +284,6 @@
     <value>启用此功能可在加载ATRAC格式时进行播放。
 启用此功能后，将无法使用“IO-&gt;输出至指定文件夹”功能。</value>
   </data>
-  <data name="checkBox_EnableMiniDiscPlayback.Size" type="System.Drawing.Size, System.Drawing">
-    <value>232, 19</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.Text" xml:space="preserve">
-    <value>加载MiniDisc SP / AEA时启用播放界面</value>
-  </data>
-  <data name="checkBox_EnableMiniDiscPlayback.ToolTip" xml:space="preserve">
-    <value>加载MiniDisc SP (ATRAC1 / AEA) 文件时启用播放界面。
-此设置不会影响ATRAC3、ATRAC3plus、ATRAC9、NUS3BANK或NUB2的播放。</value>
-  </data>
   <data name="checkBox_EnableNus3BankPlayback.Size" type="System.Drawing.Size, System.Drawing">
     <value>185, 19</value>
   </data>

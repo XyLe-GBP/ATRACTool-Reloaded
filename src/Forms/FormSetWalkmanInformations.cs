@@ -1131,6 +1131,7 @@ namespace ATRACTool_Reloaded
 
         private void FormSetWalkmanInformations_FormClosed(object sender, FormClosedEventArgs e)
         {
+            Common.Utils.PictureboxImageDispose(pictureBox_Jacket);
             FormMain.DebugInfo("[FormSetWalkmanInformations] Closed.");
         }
     }

@@ -24,13 +24,14 @@ namespace ATRACTool_Reloaded
         private VolumeSampleProvider? asioVolumeProvider;
         long Sample, Start = 0, End = 0;
         long? loopStartSampleDisplayOverride, loopEndSampleDisplayOverride;
-        int bytePerSec, position, length, smplrate, WASAPILatency = 0, WASAPIexLatency = 0, UseThreads = 3;
+        int smplrate, WASAPILatency = 0, WASAPIexLatency = 0, UseThreads = 3;
         private int _waveOutDesiredLatency = 200;
         private int _waveOutBufferCount = 16;
         long totalsamples;
         uint btnpos;
-        TimeSpan time;
-        bool mouseDown = false, stopflag = false, IsPausedMoveTrackbar, SmoothSamples = false, IsPlaybackATRAC = false, IsEncodeSourceATRAC = false, IsPlaybackNus3Bank = false, IsMultiChannel = false, IsWASAPI = false, IsWASAPIex = false, IsASIO = false, UseParallel = false, applyingExternalLoopState = false;
+        private long _displayedSecond = -1, _displayedSample = -1, _overlaySample = -1;
+        private int _overlayMilliseconds = -1;
+        bool mouseDown = false, stopflag = false, IsPausedMoveTrackbar, SmoothSamples = false, IsPlaybackATRAC = false, IsEncodeSourceATRAC = false, IsPlaybackNus3Bank = false, IsMultiChannel = false, IsWASAPI = false, IsWASAPIex = false, IsASIO = false, applyingExternalLoopState = false;
         private volatile bool _isClosing;
         float ScaleWidthTrk = 0f, ScaleWidthStart = 0f, ScaleWidthEnd = 0f;
         Point MainDefaultPoint = new(15, 88), StartDefaultPoint = new(15, 160), EndDefaultPoint = new(15, 32);
@@ -57,6 +58,7 @@ namespace ATRACTool_Reloaded
         private SwitchableWaveProvider? _activePlaybackProvider;
         private PlaybackOutputMode? _activeOutputMode;
         private bool _waveOutInitialized;
+        private readonly object _readerSync = new();
 
         int[] bufferloop = new int[2];
         private int[] originalLoopStarts = [];
@@ -276,7 +278,41 @@ namespace ATRACTool_Reloaded
             }
             set
             {
-                bufferloop = value;
+                if (value is null || value.Length < 2)
+                {
+                    bufferloop = new int[2];
+                    FormMain.DebugWarn("[FormLPC] Invalid loop buffer was replaced with an empty buffer.");
+                    return;
+                }
+
+                bufferloop = [value[0], value[1]];
+            }
+        }
+
+        private sealed class SynchronizedWaveProvider : IWaveProvider
+        {
+            private readonly IWaveProvider source;
+            private readonly object syncRoot;
+
+            public SynchronizedWaveProvider(IWaveProvider source, object syncRoot)
+            {
+                this.source = source;
+                this.syncRoot = syncRoot;
+                WaveFormat = source.WaveFormat;
+            }
+
+            public WaveFormat WaveFormat { get; }
+
+            public int Read(byte[] buffer, int offset, int count)
+            {
+                lock (syncRoot)
+                    return source.Read(buffer.AsSpan(offset, count));
+            }
+
+            public int Read(Span<byte> buffer)
+            {
+                lock (syncRoot)
+                    return source.Read(buffer);
             }
         }
 
@@ -593,8 +629,13 @@ namespace ATRACTool_Reloaded
 
         private void CustomTrackBar_Trk_Scroll(object? sender, EventArgs e)
         {
-            reader.CurrentTime = TimeSpan.FromMilliseconds(customTrackBar_Trk.Value);
-            ResetPlaybackPositionTracking(reader.Position / Math.Max(reader.BlockAlign, 1));
+            long sample;
+            lock (_readerSync)
+            {
+                reader.CurrentTime = TimeSpan.FromMilliseconds(customTrackBar_Trk.Value);
+                sample = reader.Position / Math.Max(reader.BlockAlign, 1);
+            }
+            ResetPlaybackPositionTracking(sample);
         }
 
         private void CustomTrackBar_Trk_MouseUp(object? sender, MouseEventArgs e)
@@ -702,9 +743,7 @@ namespace ATRACTool_Reloaded
                 : StandardPlaybackTimerIntervalMs;
 
             // ATRAC 再生可否（MiniDisc SP / AEA は既存ATRAC設定から分離）
-            IsPlaybackATRAC = Generic.IsMiniDiscAtrac1Input
-                ? Utils.GetBool("PlaybackMiniDisc", true)
-                : Utils.GetBool("PlaybackATRAC", false);
+            IsPlaybackATRAC = Utils.GetBool("PlaybackATRAC", false);
             IsPlaybackNus3Bank = Utils.GetBool("PlaybackNus3Bank", true);
 
             // ATRAC をエンコードソースとして扱ぁE��
@@ -714,7 +753,6 @@ namespace ATRACTool_Reloaded
             // ASIO ドライバ名取征E
             asioDriver = Utils.GetString("LPCUseASIODriver", string.Empty);
 
-            UseParallel = Utils.GetBool("UseParallelMethod", false);
 
             if (SmoothSamples)
             {
@@ -909,9 +947,9 @@ namespace ATRACTool_Reloaded
             customTrackBar_End.Minimum = 0;
             customTrackBar_End.Maximum = maxMs;
 
-            ScaleWidthTrk = (float)customTrackBar_Trk.Size.Width / ((float)customTrackBar_Trk.Maximum - (float)customTrackBar_Trk.Minimum);
-            ScaleWidthStart = (float)customTrackBar_Start.Size.Width / ((float)customTrackBar_Start.Maximum - (float)customTrackBar_Start.Minimum);
-            ScaleWidthEnd = (float)customTrackBar_End.Size.Width / ((float)customTrackBar_End.Maximum - (float)customTrackBar_End.Minimum);
+            ScaleWidthTrk = CalculateTrackBarScaleWidth(customTrackBar_Trk);
+            ScaleWidthStart = CalculateTrackBarScaleWidth(customTrackBar_Start);
+            ScaleWidthEnd = CalculateTrackBarScaleWidth(customTrackBar_End);
 
             customTrackBar_Trk.TickFrequency = 1000;
             customTrackBar_Start.TickFrequency = 1000;
@@ -927,6 +965,7 @@ namespace ATRACTool_Reloaded
 
             label_trk.Text = "";
             customTrackBar_Trk.OverlayText = string.Empty;
+            _overlayMilliseconds = -1;
             label_start.Text = "";
             label_end.Text = "";
 
@@ -975,7 +1014,7 @@ namespace ATRACTool_Reloaded
                 IWaveProvider shim = new ExtensiblePcmShim(reader);
                 return wf.BitsPerSample switch
                 {
-                    16 => new Wave16ToFloatProvider(shim).ToSampleProvider(),
+                    16 => shim.ToSampleProvider(),
                     24 => new WaveToSampleProvider(shim),// これ自体が ISampleProvider(float)
                     32 => new WaveToSampleProvider(shim),// 同丁E
                     _ => throw new NotSupportedException($"Extensible {wf.BitsPerSample}bit is not supported."),
@@ -987,7 +1026,7 @@ namespace ATRACTool_Reloaded
             {
                 return wf.BitsPerSample switch
                 {
-                    16 => new Wave16ToFloatProvider(reader).ToSampleProvider(),
+                    16 => reader.ToSampleProvider(),
                     24 => new WaveToSampleProvider(reader),
                     32 => new WaveToSampleProvider(reader),
                     _ => throw new NotSupportedException($"PCM {wf.BitsPerSample}bit is not supported."),
@@ -1324,14 +1363,14 @@ namespace ATRACTool_Reloaded
             if (!IsASIO)
             {
                 asioVolumeProvider = null;
-                return source;
+                return new SynchronizedWaveProvider(source, _readerSync);
             }
 
             asioVolumeProvider = new VolumeSampleProvider(source.ToSampleProvider())
             {
                 Volume = volumeSlider1.Volume,
             };
-            return asioVolumeProvider.ToWaveProvider();
+            return new SynchronizedWaveProvider(asioVolumeProvider.ToWaveProvider(), _readerSync);
         }
 
         private void UpdatePanControlsForPlayback()
@@ -1461,14 +1500,8 @@ namespace ATRACTool_Reloaded
             {
                 case PlaybackState.Stopped:
                     FormMain.DebugInfo($"[FormLPC] Playback started. file={label_File.Text}, positionMs={customTrackBar_Trk.Value}");
-                    // 再生時間めE��さ�E計算（従来と同じ�E�E
-                    bytePerSec = reader.WaveFormat.BitsPerSample / 8
-                                 * reader.WaveFormat.SampleRate
-                                 * reader.WaveFormat.Channels;
-                    length = (int)reader.Length / bytePerSec;
-
-                    ResetPlaybackPositionTracking(reader.Position / Math.Max(reader.BlockAlign, 1));
-                    timer_Reload.Enabled = true;
+                    ResetPlaybackPositionTracking(GetReaderPosition() / Math.Max(reader.BlockAlign, 1));
+                    timer_Reload.Start();
                     output.Play();
                     button_Play.Text = Localization.PauseCaption;
                     stopflag = false;
@@ -1483,8 +1516,13 @@ namespace ATRACTool_Reloaded
                             FormMain.DebugInfo($"[FormLPC] Playback resumed after seek. positionMs={customTrackBar_Trk.Value}");
                             // 一度止めて位置を移動してから再生し直ぁE
                             output.Stop();
-                            reader.CurrentTime = TimeSpan.FromMilliseconds(customTrackBar_Trk.Value);
-                            ResetPlaybackPositionTracking(reader.Position / Math.Max(reader.BlockAlign, 1));
+                            long sample;
+                            lock (_readerSync)
+                            {
+                                reader.CurrentTime = TimeSpan.FromMilliseconds(customTrackBar_Trk.Value);
+                                sample = reader.Position / Math.Max(reader.BlockAlign, 1);
+                            }
+                            ResetPlaybackPositionTracking(sample);
                             output.Play();
                             IsPausedMoveTrackbar = false;
                         }
@@ -1495,6 +1533,7 @@ namespace ATRACTool_Reloaded
                             output.Play();
                         }
 
+                        timer_Reload.Start();
                         button_Play.Text = Localization.PauseCaption;
                         break;
                     }
@@ -1510,6 +1549,7 @@ namespace ATRACTool_Reloaded
                 case PlaybackState.Playing:
                     FormMain.DebugInfo($"[FormLPC] Playback paused. positionMs={customTrackBar_Trk.Value}");
                     output.Pause();
+                    StopPlaybackLoop();
                     ResetPlaybackPositionTracking(Sample);
                     button_Play.Text = Localization.PlayCaption;
                     break;
@@ -1518,79 +1558,74 @@ namespace ATRACTool_Reloaded
 
         private void Button_Play_Click(object sender, EventArgs e)
         {
-            if (IsWASAPI || IsWASAPIex)
+            IWavePlayer? output = GetActivePlaybackOutput();
+            if (output is null)
             {
-                HandlePlayButton(wasapiPlayer);
+                FormMain.DebugWarn("[FormLPC] Play skipped because the output is unavailable.");
+                return;
             }
-            else if (IsASIO)
+
+            try
             {
-                HandlePlayButton(asioOut);
+                HandlePlayButton(output);
             }
-            else
+            catch (Exception ex)
             {
-                HandlePlayButton(wo);
+                StopPlaybackLoop();
+                FormMain.DebugError($"[FormLPC] Play command failed. error={ex}");
+                MessageBox.Show(this, ex.Message, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private void HandleStopButton(IWavePlayer output)
         {
-            if (output.PlaybackState != PlaybackState.Stopped)
+            PlaybackState state = output.PlaybackState;
+            stopflag = true;
+            StopPlaybackLoop();
+            if (state != PlaybackState.Stopped)
             {
                 FormMain.DebugInfo($"[FormLPC] Playback stopped. file={label_File.Text}, positionMs={customTrackBar_Trk.Value}");
-                stopflag = true;
-                timer_Reload.Stop();
                 output.Stop();
-                button_Play.Text = Localization.PlayCaption;
-                reader.Position = 0;
-                button_Stop.Enabled = false;
-                ResetPlaybackPositionTracking(0);
-                UpdatePlaybackPositionUi(0);
-                Resettrackbarlabels();
             }
+
+            button_Play.Text = Localization.PlayCaption;
+            SetReaderPosition(0);
+            button_Stop.Enabled = false;
+            ResetPlaybackPositionTracking(0);
+            UpdatePlaybackPositionUi(0);
+            Resettrackbarlabels();
         }
 
 
         private void Button_Stop_Click(object sender, EventArgs e)
         {
-            if (IsWASAPI || IsWASAPIex)
+            IWavePlayer? output = GetActivePlaybackOutput();
+            if (output is null)
             {
-                HandleStopButton(wasapiPlayer);
-            }
-            else if (IsASIO)
-            {
-                HandleStopButton(asioOut);
-            }
-            else
-            {
-                HandleStopButton(wo);
-            }
-        }
-
-        /// <summary>
-        /// Timer_Reload_Tick から呼び出す、�E生終亁E���E生�E開�E共通�E琁E��E
-        /// </summary>
-        private void HandleTimerReloadForOutput(IWavePlayer output)
-        {
-            if (_isClosing || reader is null || output is null)
-            {
+                FormMain.DebugWarn("[FormLPC] Stop skipped because the output is unavailable.");
                 return;
             }
 
-            // 再生が最後まで到達したら停止処琁E
-            if (reader.Position >= reader.Length)
+
+            try
+            {
+                HandleStopButton(output);
+            }
+            catch (Exception ex)
+            {
+                StopPlaybackLoop();
+                FormMain.DebugError($"[FormLPC] Stop command failed. error={ex}");
+            }
+        }
+
+        private void HandleTimerReloadForOutput(IWavePlayer output, long readerPosition, PlaybackState state)
+        {
+            if (readerPosition >= reader.Length)
             {
                 FormMain.DebugInfo($"[FormLPC] Playback reached end. file={label_File.Text}");
-                stopflag = true;
-                Sample = reader.SampleCount;
-
-                output.Stop();
-                button_Play.Text = Localization.PlayCaption;
-                reader.Position = 0;
-                button_Stop.Enabled = false;
-                Resettrackbarlabels();
+                HandleStopButton(output);
             }
-            // 先頭付近まで戻ってぁE��、ユーザーぁEStop してぁE��ぁE��合�E再生し直ぁE
-            else if (reader.Position == 0 && output.PlaybackState == PlaybackState.Stopped)
+            else if (readerPosition == 0 && state == PlaybackState.Stopped)
             {
                 if (!stopflag)
                 {
@@ -1598,12 +1633,20 @@ namespace ATRACTool_Reloaded
                     output.Stop();
                     button_Stop.Enabled = false;
                     Sample = 0;
-                    reader.Position = 0;
+                    SetReaderPosition(0);
 
                     output.Play();
                     button_Play.Text = Localization.PauseCaption;
                     button_Stop.Enabled = true;
                 }
+            }
+            else if (state == PlaybackState.Stopped)
+            {
+                stopflag = true;
+                StopPlaybackLoop();
+                button_Play.Text = Localization.PlayCaption;
+                button_Stop.Enabled = false;
+                FormMain.DebugWarn($"[FormLPC] Playback output stopped unexpectedly. file={label_File.Text}, position={readerPosition}");
             }
         }
 
@@ -1617,41 +1660,42 @@ namespace ATRACTool_Reloaded
 
             try
             {
-                long currentPosition = reader.Position;
-                bool looped = false;
-                if (checkBox_LoopEnable.Checked)
+                IWavePlayer? output = GetActivePlaybackOutput();
+                if (output is null)
                 {
-                    long loopStartPosition = GetLoopBytePosition(customTrackBar_Start.Value, loopStartSampleDisplayOverride);
-                    long loopEndPosition = GetLoopBytePosition(customTrackBar_End.Value, loopEndSampleDisplayOverride);
-                    if (loopEndPosition > loopStartPosition && currentPosition >= loopEndPosition)
+                    StopPlaybackLoop();
+                    return;
+                }
+
+                // Sample the output first so a stopped device is paired with the final reader position.
+                PlaybackState state = output.PlaybackState;
+                long currentPosition;
+                bool looped = false;
+                lock (_readerSync)
+                {
+                    currentPosition = reader.Position;
+                    if (checkBox_LoopEnable.Checked)
                     {
-                        reader.Position = loopStartPosition;
-                        currentPosition = loopStartPosition;
-                        looped = true;
+                        long loopStartPosition = GetLoopBytePosition(customTrackBar_Start.Value, loopStartSampleDisplayOverride);
+                        long loopEndPosition = GetLoopBytePosition(customTrackBar_End.Value, loopEndSampleDisplayOverride);
+                        if (loopEndPosition > loopStartPosition && currentPosition >= loopEndPosition)
+                        {
+                            reader.Position = loopStartPosition;
+                            currentPosition = loopStartPosition;
+                            looped = true;
+                        }
                     }
                 }
 
-                // 出力デバイスごとの処琁E�E共通�Eルパ�Eに雁E��E
-                if (IsWASAPI || IsWASAPIex)
+                if (currentPosition >= reader.Length || state == PlaybackState.Stopped)
                 {
-                    HandleTimerReloadForOutput(wasapiPlayer);
+                    HandleTimerReloadForOutput(output, currentPosition, state);
+                    if (stopflag) return;
+                    state = output.PlaybackState;
+                    currentPosition = GetReaderPosition();
                 }
-                else if (IsASIO)
-                {
-                    HandleTimerReloadForOutput(asioOut);
-                }
-                else
-                {
-                    HandleTimerReloadForOutput(wo);
-                }
-
-                currentPosition = reader.Position;
                 int blockAlign = Math.Max(reader.BlockAlign, 1);
                 long actualSample = currentPosition / blockAlign;
-                PlaybackState playbackState = GetActivePlaybackOutput()?.PlaybackState ?? PlaybackState.Stopped;
-                long displayedSample = SmoothSamples
-                    ? GetSmoothPlaybackSample(actualSample, playbackState, looped)
-                    : actualSample;
 
                 if (!ShouldRefreshPlaybackUi())
                 {
@@ -1659,11 +1703,18 @@ namespace ATRACTool_Reloaded
                     return;
                 }
 
-                UpdatePlaybackPositionUi(displayedSample);
+                UpdatePlaybackPositionUi(SmoothSamples
+                    ? GetSmoothPlaybackSample(actualSample, state, looped)
+                    : actualSample);
             }
             catch (ObjectDisposedException)
             {
                 StopPlaybackLoop();
+            }
+            catch (Exception ex)
+            {
+                StopPlaybackLoop();
+                FormMain.DebugError($"[FormLPC] Playback position update failed. error={ex}");
             }
         }
 
@@ -1739,8 +1790,6 @@ namespace ATRACTool_Reloaded
             Sample = ClampPlaybackSample(displayedSample);
             int sampleRate = Math.Max(smplrate, 1);
             double elapsedMilliseconds = Sample * 1000.0 / sampleRate;
-            position = (int)Math.Min(elapsedMilliseconds / 1000.0, int.MaxValue);
-            time = TimeSpan.FromMilliseconds(elapsedMilliseconds);
 
             if (!mouseDown)
             {
@@ -1754,20 +1803,25 @@ namespace ATRACTool_Reloaded
             long trackSample = mouseDown
                 ? MillisecondsToSamples(customTrackBar_Trk.Value)
                 : Sample;
-            string trackText = BuildPositionText(customTrackBar_Trk.Value, trackSample);
-            if (!string.Equals(label_trk.Text, trackText, StringComparison.Ordinal))
+            if (_overlayMilliseconds != customTrackBar_Trk.Value || _overlaySample != trackSample)
             {
-                label_trk.Text = trackText;
-                customTrackBar_Trk.OverlayText = trackText;
+                _overlayMilliseconds = customTrackBar_Trk.Value;
+                _overlaySample = trackSample;
+                customTrackBar_Trk.OverlayText = BuildPositionText(_overlayMilliseconds, trackSample);
             }
 
-            string elapsedText = time.ToString(@"hh\:mm\:ss");
-            if (!string.Equals(label_Plength.Text, elapsedText, StringComparison.Ordinal))
-                label_Plength.Text = elapsedText;
+            long second = Sample / sampleRate;
+            if (_displayedSecond != second)
+            {
+                _displayedSecond = second;
+                label_Plength.Text = TimeSpan.FromSeconds(second).ToString(@"hh\:mm\:ss");
+            }
 
-            string sampleText = Sample.ToString();
-            if (!string.Equals(label_Psamples.Text, sampleText, StringComparison.Ordinal))
-                label_Psamples.Text = sampleText;
+            if (_displayedSample != Sample)
+            {
+                _displayedSample = Sample;
+                label_Psamples.Text = Sample.ToString();
+            }
         }
 
         private IWavePlayer? GetActivePlaybackOutput()
@@ -1779,6 +1833,18 @@ namespace ATRACTool_Reloaded
                 PlaybackOutputMode.WaveOut when _waveOutInitialized => wo,
                 _ => null,
             };
+        }
+
+        private long GetReaderPosition()
+        {
+            lock (_readerSync)
+                return reader.Position;
+        }
+
+        private void SetReaderPosition(long position)
+        {
+            lock (_readerSync)
+                reader.Position = position;
         }
 
         private long GetLoopBytePosition(int milliseconds, long? exactSamples)
@@ -1870,18 +1936,9 @@ namespace ATRACTool_Reloaded
 
         private void Button_SetStart_Click(object sender, EventArgs e)
         {
-            long pos;
-            TimeSpan oldc = reader.CurrentTime;
-            reader.CurrentTime = TimeSpan.FromMilliseconds(customTrackBar_Start.Value);
-            pos = reader.Position / reader.WaveFormat.BlockAlign;
-            reader.CurrentTime = oldc;
+            long pos = GetLoopBytePosition(customTrackBar_Start.Value, null) /
+                Math.Max(reader.WaveFormat.BlockAlign, 1);
             label_LoopStartSamples.Text = "LoopStart: " + pos.ToString() + " " + Localization.SampleCaption;
-            if (pos == 0)
-            {
-                FormMain.DebugWarn("[FormLPC] Loop start rejected: zero sample.");
-                MessageBox.Show(this, "You cannot set the LoopStart value to zero.", Localization.MSGBoxWarningCaption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
             Start = pos;
             loopStartSampleDisplayOverride = pos;
             FormMain.DebugInfo($"[FormLPC] Loop start set. sample={Start}, buttonIndex={btnpos}");
@@ -1894,11 +1951,8 @@ namespace ATRACTool_Reloaded
         }
         private void Button_SetEnd_Click(object sender, EventArgs e)
         {
-            long pos;
-            TimeSpan oldc = reader.CurrentTime;
-            reader.CurrentTime = TimeSpan.FromMilliseconds(customTrackBar_End.Value);
-            pos = reader.Position / reader.WaveFormat.BlockAlign;
-            reader.CurrentTime = oldc;
+            long pos = GetLoopBytePosition(customTrackBar_End.Value, null) /
+                Math.Max(reader.WaveFormat.BlockAlign, 1);
             label_LoopEndSamples.Text = "LoopEnd: " + pos.ToString() + " " + Localization.SampleCaption;
             End = pos;
             loopEndSampleDisplayOverride = pos;
@@ -1909,20 +1963,11 @@ namespace ATRACTool_Reloaded
                 // ☁EGeneric / FormMain 側はコントローラに任せる
                 LoopPointController.UpdateLoopEnd(pos, btnpos);
 
-                // ラベルを消すロジチE��だぁELPC 冁E��残す�E�EI の話なので�E�E
-                if (Generic.IsOpenMulti)
+                // Keep the end label only when the complete loop range is valid.
+                var (_, _, isLoopOk) = LoopPointController.GetLoopState(btnpos);
+                if (!isLoopOk)
                 {
-                    if (Generic.MultipleLoopStarts[btnpos - 1] == 0)
-                    {
-                        label_LoopEndSamples.Text = string.Empty;
-                    }
-                }
-                else
-                {
-                    if (Generic.MultipleLoopStarts[0] == 0)
-                    {
-                        label_LoopEndSamples.Text = string.Empty;
-                    }
+                    label_LoopEndSamples.Text = string.Empty;
                 }
             }
         }
@@ -1946,7 +1991,7 @@ namespace ATRACTool_Reloaded
             {
                 if (reader is not null)
                 {
-                    reader.Position = 0;
+                    SetReaderPosition(0);
                 }
             }
             catch (ObjectDisposedException)
@@ -1973,6 +2018,7 @@ namespace ATRACTool_Reloaded
 
             if (ReferenceEquals(FormLPCInstance, this))
                 FormLPCInstance = null!;
+            Generic.IsLPCStreamingReloaded = false;
 
             // WaveFileReader を確実に解放
             if (reader is not null)
@@ -2037,7 +2083,8 @@ namespace ATRACTool_Reloaded
                 return;
 
             WaveFileReader? previousReader = reader;
-            bool resumeAfterSwitch = timer_Reload.Enabled && !stopflag;
+            PlaybackState previousPlaybackState = GetActivePlaybackOutput()?.PlaybackState ?? PlaybackState.Stopped;
+            bool resumeAfterSwitch = !stopflag && previousPlaybackState is PlaybackState.Playing or PlaybackState.Paused;
             Generic.IsLPCStreamingReloaded = true;
             try
             {
@@ -2067,11 +2114,39 @@ namespace ATRACTool_Reloaded
 
                 _ = FormMain.FormMainInstance.Meta;
                 bool initialized = PlaybackInit();
+                if (!initialized)
+                {
+                    WaveFileReader failedReader = reader;
+                    reader = previousReader;
+                    previousReader = null;
+                    btnpos = (uint)(currentIndex + 1);
+                    failedReader.Dispose();
+
+                    ApplyConfiguredPlaybackSettings();
+                    _ = FormMain.FormMainInstance.Meta;
+                    if (PlaybackInit())
+                    {
+                        smplrate = reader.WaveFormat.SampleRate;
+                        totalsamples = reader.SampleCount;
+                        ResetAFR();
+                        SetLoopPointsWithATRACBuffer(reader.WaveFormat.SampleRate, btnpos > 0 ? btnpos - 1 : 0);
+                        ApplyLoopStateFromGenericSilently();
+                        ResetPlaybackPositionTracking(0);
+                        RefreshTrackbarVisuals();
+                        FormMain.DebugWarn($"[FormLPC] {action} file failed; restored the previous track. buttonIndex={btnpos}");
+                    }
+                    else
+                    {
+                        FormMain.DebugError($"[FormLPC] {action} file failed and the previous playback output could not be restored.");
+                    }
+                    return;
+                }
+
                 previousReader.Dispose();
                 previousReader = null;
-                if (!initialized)
-                    return;
 
+                smplrate = reader.WaveFormat.SampleRate;
+                totalsamples = reader.SampleCount;
                 ResetAFR();
                 label_File.Text = BuildLpcDisplayLabel(targetIndex, reader);
                 UpdateMainFileLabelsForCurrentPlayback(originalFile);
@@ -2082,8 +2157,6 @@ namespace ATRACTool_Reloaded
                 ApplyLoopStateFromGenericSilently();
                 UpdateRestoreOriginalLoopButtonState();
 
-                smplrate = reader.WaveFormat.SampleRate;
-                totalsamples = reader.SampleCount;
                 ResetPlaybackPositionTracking(0);
                 RefreshTrackbarVisuals();
                 if (resumeAfterSwitch)
@@ -2119,7 +2192,7 @@ namespace ATRACTool_Reloaded
             return Generic.IsMiniDisc || Generic.IsWalkman;
         }
 
-        private void ApplyUnsupportedEncodeLoopUi()
+        public void ApplyUnsupportedEncodeLoopUi()
         {
             bool previousExternalState = applyingExternalLoopState;
             applyingExternalLoopState = true;
@@ -2143,6 +2216,25 @@ namespace ATRACTool_Reloaded
 
             string method = Generic.IsMiniDisc ? "MiniDisc" : "Walkman";
             FormMain.DebugInfo($"[FormLPC] Loop UI suppressed for unsupported encoding method. method={method}");
+        }
+
+        public void SetLoopPreviewChecked(bool isChecked)
+        {
+            if (IsDisposed)
+                return;
+
+            bool previousExternalState = applyingExternalLoopState;
+            applyingExternalLoopState = true;
+            try
+            {
+                checkBox_LoopEnable.Checked = isChecked;
+            }
+            finally
+            {
+                applyingExternalLoopState = previousExternalState;
+            }
+
+            FormMain.DebugInfo($"[FormLPC] Loop preview state changed without modifying source data. checked={isChecked}");
         }
 
         /// <summary>
@@ -2185,10 +2277,10 @@ namespace ATRACTool_Reloaded
 
             // サンプル数 ↁEミリ秒に変換�E��Eの計算式に合わせる�E�E
             int sampleRate = reader.WaveFormat.SampleRate;
-            loopStartSampleDisplayOverride = startSamples > 0 ? startSamples : null;
+            loopStartSampleDisplayOverride = startSamples >= 0 ? startSamples : null;
             loopEndSampleDisplayOverride = endSamples > 0 ? endSamples : null;
 
-            if (startSamples > 0)
+            if (startSamples >= 0)
             {
                 Start = startSamples;
                 int startMs = SamplesToMilliseconds(startSamples, sampleRate);
@@ -2367,7 +2459,7 @@ namespace ATRACTool_Reloaded
                 index < originalLoopEnds.Length &&
                 index < originalLoopFlags.Length &&
                 originalLoopFlags[index] &&
-                originalLoopStarts[index] > 0 &&
+                originalLoopStarts[index] >= 0 &&
                 originalLoopEnds[index] > originalLoopStarts[index];
         }
 
@@ -2507,7 +2599,7 @@ namespace ATRACTool_Reloaded
                             else
                             {
                                 if (Generic.IsLoopWarning &&
-                                    Generic.MultipleFilesLoopOKFlags[0] &&
+                                    LoopPointController.GetLoopState(0).IsLoopOk &&
                                     FormMain.FormMainInstance.button_Encode.Enabled)
                                 {
                                     DialogResult dr = MessageBox.Show(
@@ -2535,7 +2627,7 @@ namespace ATRACTool_Reloaded
                             else
                             {
                                 if (Generic.IsLoopWarning &&
-                                    Generic.MultipleFilesLoopOKFlags[0] &&
+                                    LoopPointController.GetLoopState(0).IsLoopOk &&
                                     FormMain.FormMainInstance.button_Encode.Enabled)
                                 {
                                     DialogResult dr = MessageBox.Show(
@@ -2680,7 +2772,7 @@ namespace ATRACTool_Reloaded
                             else
                             {
                                 if (Generic.IsLoopWarning &&
-                                    Generic.MultipleFilesLoopOKFlags[ButtonPosition - 1] &&
+                                    LoopPointController.GetLoopState(ButtonPosition).IsLoopOk &&
                                     FormMain.FormMainInstance.button_Encode.Enabled)
                                 {
                                     DialogResult dr = MessageBox.Show(
@@ -2708,7 +2800,7 @@ namespace ATRACTool_Reloaded
                             else
                             {
                                 if (Generic.IsLoopWarning &&
-                                    Generic.MultipleFilesLoopOKFlags[ButtonPosition - 1] &&
+                                    LoopPointController.GetLoopState(ButtonPosition).IsLoopOk &&
                                     FormMain.FormMainInstance.button_Encode.Enabled)
                                 {
                                     DialogResult dr = MessageBox.Show(
@@ -2791,56 +2883,20 @@ namespace ATRACTool_Reloaded
         {
             if (checkBox_LoopEnable.Checked == true)
             {
-                if (Start == 0 || End == 0)
+                AtracLoopValidationResult validation = ValidateCurrentLoopForEncoder();
+                if (!validation.IsValid)
                 {
-                    FormMain.DebugWarn($"[FormLPC] OK blocked: loop point is not set. start={Start}, end={End}");
-                    MessageBox.Show(this, Localization.LoopNotSetCaption, Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    FormMain.DebugWarn($"[FormLPC] OK blocked: invalid loop for encoder. start={Start}, end={End}, total={totalsamples}, error={validation.ErrorMessage}");
+                    MessageBox.Show(
+                        this,
+                        "Incorrect loop value.\r\n" + validation.ErrorMessage,
+                        Localization.MSGBoxErrorCaption,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
                     return;
                 }
 
-                if (Start == End)
-                {
-                    FormMain.DebugWarn($"[FormLPC] OK blocked: loop start equals end. start={Start}, end={End}");
-                    MessageBox.Show(this, "Incorrect loop value.\r\nLoop start and loop end values cannot be the same.", Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                double result = Math.Sign(End - Start);
-                if (result == -1)
-                {
-                    FormMain.DebugWarn($"[FormLPC] OK blocked: loop end is before start. start={Start}, end={End}");
-                    MessageBox.Show(this, "Incorrect loop value.\r\nNegative value between loop start and loop end values.", Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-                else if (result == 1)
-                {
-                    long loopdistancevalue = End - Start;
-                    if (loopdistancevalue <= 1000 && loopdistancevalue >= 0)
-                    {
-                        FormMain.DebugWarn($"[FormLPC] OK blocked: loop interval too short. start={Start}, end={End}, interval={loopdistancevalue}");
-                        MessageBox.Show(this, "Incorrect loop value.\r\nThe interval between the loop start and loop end values must be greater than or equal to 1000.", Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-                }
-                else
-                {
-                    FormMain.DebugWarn($"[FormLPC] OK blocked: invalid loop result. start={Start}, end={End}");
-                    MessageBox.Show(this, "Incorrect loop value.\r\nLoop start and loop end values cannot be the same.", Localization.MSGBoxErrorCaption, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                if (IsWASAPI || IsWASAPIex)
-                {
-                    wasapiPlayer.Stop();
-                }
-                else if (IsASIO)
-                {
-                    asioOut.Stop();
-                }
-                else
-                {
-                    wo.Stop();
-                }
+                StopActiveOutputForClose();
 
                 Generic.LPCSuffix = " -loop " + Start.ToString() + " " + End.ToString();
 
@@ -2858,21 +2914,99 @@ namespace ATRACTool_Reloaded
             }
             else
             {
-                if (IsWASAPI || IsWASAPIex)
-                {
-                    wasapiPlayer.Stop();
-                }
-                else if (IsASIO)
-                {
-                    asioOut.Stop();
-                }
-                else
-                {
-                    wo.Stop();
-                }
+                StopActiveOutputForClose();
                 FormMain.DebugInfo("[FormLPC] OK. loopEnabled=false");
                 Close();
             }
+        }
+
+        private void StopActiveOutputForClose()
+        {
+            StopPlaybackLoop();
+            IWavePlayer? output = GetActivePlaybackOutput();
+            if (output is null)
+                return;
+
+            try
+            {
+                if (output.PlaybackState != PlaybackState.Stopped)
+                    output.Stop();
+            }
+            catch (Exception ex)
+            {
+                FormMain.DebugWarn($"[FormLPC] Failed to stop playback before closing. error={ex.Message}");
+            }
+        }
+
+        private AtracLoopValidationResult ValidateCurrentLoopForEncoder()
+        {
+            long validationStart = Start;
+            long validationEnd = End;
+            long validationTotal = reader.SampleCount;
+            int inputSampleRate = reader.WaveFormat.SampleRate;
+            int atrac9OutputSampleRate = Utils.GetInt("ATRAC9_SamplingValue", 48000);
+            AtracLoopEncoder encoder;
+
+            if (Generic.ATRACFlag == 0)
+            {
+                encoder = AtracLoopEncoder.Atrac3;
+                int targetSampleRate = Utils.GetInt(
+                    "ATRAC3_Console",
+                    (int)Constants.ATRAC3ConsoleType.PSP) == (int)Constants.ATRAC3ConsoleType.PS3
+                    ? 48000
+                    : 44100;
+                ScaleLoopValidationValues(
+                    ref validationStart,
+                    ref validationEnd,
+                    ref validationTotal,
+                    inputSampleRate,
+                    targetSampleRate);
+                inputSampleRate = targetSampleRate;
+            }
+            else
+            {
+                encoder = Utils.GetInt(
+                    "ATRAC9_Console",
+                    (int)Constants.ATRAC9ConsoleType.PSV) == (int)Constants.ATRAC9ConsoleType.PS4
+                    ? AtracLoopEncoder.Atrac9Ps4
+                    : AtracLoopEncoder.Atrac9Psv;
+
+                if (Generic.Nus3BankEncodeOutput &&
+                    atrac9OutputSampleRate is 12000 or 24000 &&
+                    inputSampleRate != atrac9OutputSampleRate)
+                {
+                    ScaleLoopValidationValues(
+                        ref validationStart,
+                        ref validationEnd,
+                        ref validationTotal,
+                        inputSampleRate,
+                        atrac9OutputSampleRate);
+                    inputSampleRate = atrac9OutputSampleRate;
+                }
+            }
+
+            return AtracLoopConstraints.Validate(
+                encoder,
+                validationStart,
+                validationEnd,
+                validationTotal,
+                inputSampleRate,
+                atrac9OutputSampleRate);
+        }
+
+        private static void ScaleLoopValidationValues(
+            ref long loopStart,
+            ref long loopEnd,
+            ref long totalSamples,
+            int sourceSampleRate,
+            int targetSampleRate)
+        {
+            if (sourceSampleRate == targetSampleRate)
+                return;
+
+            loopStart = AtracLoopConstraints.ScaleSample(loopStart, sourceSampleRate, targetSampleRate);
+            loopEnd = AtracLoopConstraints.ScaleSample(loopEnd, sourceSampleRate, targetSampleRate);
+            totalSamples = AtracLoopConstraints.ScaleSample(totalSamples, sourceSampleRate, targetSampleRate);
         }
 
         private void NumericUpDown_LoopStart_ValueChanged(object sender, EventArgs e)
@@ -2977,12 +3111,18 @@ namespace ATRACTool_Reloaded
 
         private void Resettrackbarlabels()
         {
-            ScaleWidthTrk = (float)customTrackBar_Trk.Size.Width / ((float)customTrackBar_Trk.Maximum - (float)customTrackBar_Trk.Minimum);
-            ScaleWidthStart = (float)customTrackBar_Start.Size.Width / ((float)customTrackBar_Start.Maximum - (float)customTrackBar_Start.Minimum);
-            ScaleWidthEnd = (float)customTrackBar_End.Size.Width / ((float)customTrackBar_End.Maximum - (float)customTrackBar_End.Minimum);
+            ScaleWidthTrk = CalculateTrackBarScaleWidth(customTrackBar_Trk);
+            ScaleWidthStart = CalculateTrackBarScaleWidth(customTrackBar_Start);
+            ScaleWidthEnd = CalculateTrackBarScaleWidth(customTrackBar_End);
             labelTrk = MainDefaultPoint;
             labelStart = StartDefaultPoint;
             labelEnd = EndDefaultPoint;
+        }
+
+        private static float CalculateTrackBarScaleWidth(src.Controls.CustomTrackBar trackBar)
+        {
+            int range = trackBar.Maximum - trackBar.Minimum;
+            return range > 0 ? (float)trackBar.Width / range : 0F;
         }
 
         private void RefreshTrackbarVisuals()
@@ -3077,6 +3217,43 @@ namespace ATRACTool_Reloaded
             numericUpDown_LoopEnd.Value = ClampNumericUpDownValue(numericUpDown_LoopEnd, endMs);
         }
 
+        public void SetLoopStartSamples(long samples)
+        {
+            SetLoopSamples(samples, isStart: true);
+        }
+
+        public void SetLoopEndSamples(long samples)
+        {
+            SetLoopSamples(samples, isStart: false);
+        }
+
+        private void SetLoopSamples(long samples, bool isStart)
+        {
+            samples = ClampPlaybackSample(samples);
+            int milliseconds = SamplesToMilliseconds(samples, smplrate);
+            bool previousExternalState = applyingExternalLoopState;
+            applyingExternalLoopState = true;
+            try
+            {
+                if (isStart)
+                {
+                    loopStartSampleDisplayOverride = samples;
+                    SetLoopStartMilliseconds(milliseconds);
+                }
+                else
+                {
+                    loopEndSampleDisplayOverride = samples;
+                    SetLoopEndMilliseconds(milliseconds);
+                }
+            }
+            finally
+            {
+                applyingExternalLoopState = previousExternalState;
+            }
+
+            UpdateLoopPointValueLabels();
+        }
+
         private void SetLoopUiMilliseconds(int startMs, int endMs, long? exactStartSamples = null, long? exactEndSamples = null)
         {
             bool previousExternalState = applyingExternalLoopState;
@@ -3148,43 +3325,27 @@ namespace ATRACTool_Reloaded
                 return;
             }
 
+            if (bufferloop is null || bufferloop.Length < 2)
+            {
+                FormMain.DebugWarn($"[FormLPC] ATRAC loop buffer is invalid. length={bufferloop?.Length ?? 0}");
+                return;
+            }
+
             if (Generic.IsATRACLooped)
             {
-                if (bufferloop[0] == 0 || bufferloop[1] == 0)
+                int sourceIndex = Generic.IsOpenMulti ? checked((int)pos) : 0;
+                if (bufferloop[0] < 0 || bufferloop[1] <= bufferloop[0])
                 {
-                    if (Generic.IsOpenMulti)
-                    {
-                        Generic.MultipleFilesLoopOKFlags[pos] = false;
-                        Generic.MultipleLoopStarts[pos] = 0;
-                        Generic.MultipleLoopEnds[pos] = 0;
-                    }
-                    else
-                    {
-                        Generic.MultipleFilesLoopOKFlags[0] = false;
-                        Generic.MultipleLoopStarts[0] = 0;
-                        Generic.MultipleLoopEnds[0] = 0;
+                    LoopPointController.UpdateLoopPointsBySourceIndex(sourceIndex, null, null);
+                    if (!Generic.IsOpenMulti)
                         Generic.LoopNG = true;
-                    }
                     return;
                 }
-                if (bufferloop[0] != 0 && bufferloop[1] != 0)
-                {
-                    if (Generic.IsOpenMulti)
-                    {
-                        Generic.MultipleFilesLoopOKFlags[pos] = true;
-                        Generic.MultipleLoopStarts[pos] = bufferloop[0];
-                        Generic.MultipleLoopEnds[pos] = bufferloop[1];
-                    }
-                    else
-                    {
-                        Generic.MultipleFilesLoopOKFlags[0] = true;
-                        Generic.MultipleLoopStarts[0] = bufferloop[0];
-                        Generic.MultipleLoopEnds[0] = bufferloop[1];
-                    }
-                }
 
-                long exactStartSamples = Generic.IsOpenMulti ? Generic.MultipleLoopStarts[pos] : bufferloop[0];
-                long exactEndSamples = Generic.IsOpenMulti ? Generic.MultipleLoopEnds[pos] : bufferloop[1];
+                LoopPointController.UpdateLoopPointsBySourceIndex(sourceIndex, bufferloop[0], bufferloop[1]);
+
+                long exactStartSamples = bufferloop[0];
+                long exactEndSamples = bufferloop[1];
                 SetLoopUiMilliseconds(
                     SamplesToMilliseconds(exactStartSamples, samplerate),
                     SamplesToMilliseconds(exactEndSamples, samplerate),
@@ -3193,16 +3354,16 @@ namespace ATRACTool_Reloaded
 
                 if (Generic.IsOpenMulti)
                 {
-                    if (Generic.MultipleFilesLoopOKFlags[pos] && !checkBox_LoopEnable.Checked)
+                    if (Generic.MultipleFilesLoopOKFlags[sourceIndex] && !checkBox_LoopEnable.Checked)
                     {
                         checkBox_LoopEnable.Checked = true;
                         // ルーチEUI を�E通メソチE��で有効匁E
                         EnableLoopUiControls();
                     }
-                    label_LoopStartSamples.Text = "LoopStart: " + Generic.MultipleLoopStarts[pos].ToString() + " " + Localizable.Localization.SampleCaption;
-                    label_LoopEndSamples.Text = "LoopEnd: " + Generic.MultipleLoopEnds[pos].ToString() + " " + Localizable.Localization.SampleCaption;
-                    FormMain.FormMainInstance.textBox_LoopStart.Text = Generic.MultipleLoopStarts[pos].ToString();
-                    FormMain.FormMainInstance.textBox_LoopEnd.Text = Generic.MultipleLoopEnds[pos].ToString();
+                    label_LoopStartSamples.Text = "LoopStart: " + Generic.MultipleLoopStarts[sourceIndex].ToString() + " " + Localizable.Localization.SampleCaption;
+                    label_LoopEndSamples.Text = "LoopEnd: " + Generic.MultipleLoopEnds[sourceIndex].ToString() + " " + Localizable.Localization.SampleCaption;
+                    FormMain.FormMainInstance.textBox_LoopStart.Text = Generic.MultipleLoopStarts[sourceIndex].ToString();
+                    FormMain.FormMainInstance.textBox_LoopEnd.Text = Generic.MultipleLoopEnds[sourceIndex].ToString();
                 }
                 else
                 {

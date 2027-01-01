@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.Text;
@@ -66,6 +67,7 @@ namespace ATRACTool_Reloaded
 
     internal sealed class Nus3Tone
     {
+        internal int ListIndex { get; set; }
         public required int Index { get; init; }
         public required string Name { get; init; }
         public required int RecordOffset { get; init; }
@@ -99,14 +101,59 @@ namespace ATRACTool_Reloaded
             0xA1, 0x19, 0xFF, 0xFA, 0x01, 0xE4, 0xCE, 0x62
         ];
 
-        private byte[]? _data;
+        // The TOC, TONE records and RIFF headers are small compared with PACK.
+        // Keep a single read handle and only cache the current header window.
+        private sealed class BankData
+        {
+            private readonly FileStream? file;
+            private readonly byte[] buffer;
+            private int windowStart;
+            private int windowLength;
+            public int Length { get; }
+
+            public BankData(FileStream source)
+            {
+                if (source.Length > int.MaxValue)
+                    throw new InvalidDataException("The NUS3BANK is too large.");
+                file = source;
+                Length = (int)source.Length;
+                buffer = new byte[4096];
+            }
+
+            public BankData(byte[] data)
+            {
+                buffer = data;
+                Length = windowLength = data.Length;
+            }
+
+            public byte this[int offset] => Slice(offset, 1)[0];
+
+            public ReadOnlySpan<byte> Slice(int offset, int length)
+            {
+                if (offset < 0 || length < 0 || offset > Length - length || length > buffer.Length)
+                    throw new InvalidDataException("A NUS3BANK header is outside the file bounds.");
+
+                if (offset < windowStart || offset - windowStart > windowLength - length)
+                {
+                    int count = Math.Min(buffer.Length, Length - offset);
+                    windowLength = 0;
+                    file!.Position = offset;
+                    file.ReadExactly(buffer.AsSpan(0, count));
+                    windowStart = offset;
+                    windowLength = count;
+                }
+                return buffer.AsSpan(offset - windowStart, length);
+            }
+        }
+
+        private readonly FileStream _source;
+        private readonly BankData _data;
         private readonly List<Nus3Chunk> _chunks;
         private readonly List<Nus3Tone> _tones;
-        private byte[] Data => _data ?? throw new ObjectDisposedException(nameof(Nus3BankFile));
-
-        private Nus3BankFile(string sourcePath, byte[] data, List<Nus3Chunk> chunks, List<Nus3Tone> tones, Nus3Chunk packChunk)
+        private Nus3BankFile(string sourcePath, FileStream source, BankData data, List<Nus3Chunk> chunks, List<Nus3Tone> tones, Nus3Chunk packChunk)
         {
             SourcePath = sourcePath;
+            _source = source;
             _data = data;
             _chunks = chunks;
             _tones = tones;
@@ -125,7 +172,7 @@ namespace ATRACTool_Reloaded
 
         public void Dispose()
         {
-            _data = null;
+            _source.Dispose();
             _chunks.Clear();
             _tones.Clear();
         }
@@ -156,7 +203,21 @@ namespace ATRACTool_Reloaded
         public static Nus3BankFile Load(string path)
         {
             FormMain.DebugInfo($"[Nus3Bank] Load started. path={path}");
-            byte[] data = File.ReadAllBytes(path);
+            var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+            try
+            {
+                return Parse(path, source);
+            }
+            catch
+            {
+                source.Dispose();
+                throw;
+            }
+        }
+
+        private static Nus3BankFile Parse(string path, FileStream source)
+        {
+            var data = new BankData(source);
             if (data.Length < 0x18)
                 throw new InvalidDataException("The file is too small for a NUS3BANK header.");
 
@@ -181,7 +242,7 @@ namespace ATRACTool_Reloaded
             if (tocEnd > data.Length || tocEntryEnd > tocEnd)
                 throw new InvalidDataException("The NUS3 TOC is outside the file bounds.");
 
-            var entries = new List<(string Id, int Size)>();
+            var entries = new List<(string Id, int Size)>((int)chunkCount);
             for (int i = 0; i < chunkCount; i++)
             {
                 int entryOffset = tocEntryOffset + i * 8;
@@ -189,10 +250,10 @@ namespace ATRACTool_Reloaded
             }
 
             int chunkOffset = tocEnd;
-            var chunks = new List<Nus3Chunk>();
+            var chunks = new List<Nus3Chunk>(entries.Count);
             foreach (var entry in entries)
             {
-                if (chunkOffset + 8 > data.Length)
+                if (chunkOffset > data.Length - 8)
                     throw new InvalidDataException("A NUS3 chunk header is outside the file bounds.");
 
                 string bodyId = ReadAscii(data, chunkOffset, 4);
@@ -226,32 +287,48 @@ namespace ATRACTool_Reloaded
 
             var tones = ParseTones(data, toneChunk, packChunk);
             FormMain.DebugInfo($"[Nus3Bank] Load completed. path={path}, chunks={chunks.Count}, tones={tones.Count}");
-            return new Nus3BankFile(path, data, chunks, tones, packChunk);
+            return new Nus3BankFile(path, source, data, chunks, tones, packChunk);
         }
 
-        public static Nus3SubfileCodec GetPrimaryAtracCodec(string path)
-        {
-            try
-            {
-                using var bank = Load(path);
-                return bank.AtracTones.FirstOrDefault()?.Codec ?? Nus3SubfileCodec.Unknown;
-            }
-            catch
-            {
-                return Nus3SubfileCodec.Unknown;
-            }
-        }
+        private bool OwnsTone(Nus3Tone tone) =>
+            tone != null && (uint)tone.ListIndex < (uint)_tones.Count && ReferenceEquals(_tones[tone.ListIndex], tone);
 
         public void ExtractToneToFile(Nus3Tone tone, string outputPath)
+            => ExtractToneToFile(tone, outputPath, CancellationToken.None);
+
+        internal void ExtractToneToFile(Nus3Tone tone, string outputPath, CancellationToken cancellationToken)
         {
-            if (!_tones.Contains(tone))
+            if (!OwnsTone(tone))
                 throw new ArgumentException("The tone does not belong to this bank.", nameof(tone));
 
+            cancellationToken.ThrowIfCancellationRequested();
             FormMain.DebugInfo($"[Nus3Bank] Extract tone started. source={SourcePath}, tone={tone.Name}, codec={tone.Codec}, output={outputPath}");
             CreateParentDirectory(outputPath);
-            using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            fs.Write(Data, tone.SubfileOffset, tone.StreamSize);
-            FormMain.DebugInfo($"[Nus3Bank] Extract tone completed. output={outputPath}, bytes={tone.StreamSize}");
+            string temporaryOutputPath = outputPath + ".extract-" + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var fs = new FileStream(temporaryOutputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    _source.Position = tone.SubfileOffset;
+                    CopyBytes(_source, fs, tone.StreamSize, cancellationToken);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(temporaryOutputPath, outputPath, overwrite: true);
+                FormMain.DebugInfo($"[Nus3Bank] Extract tone completed. output={outputPath}, bytes={tone.StreamSize}");
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temporaryOutputPath))
+                        File.Delete(temporaryOutputPath);
+                }
+                catch (Exception ex)
+                {
+                    FormMain.DebugWarn($"[Nus3Bank] Failed to remove partial extracted file. path={temporaryOutputPath}, error={ex.Message}");
+                }
+            }
         }
 
         public bool TryReadToneLoopPoints(Nus3Tone tone, bool isAtrac3Ps3, out int startSample, out int endSample, out int sampleRate)
@@ -260,10 +337,10 @@ namespace ATRACTool_Reloaded
             endSample = 0;
             sampleRate = 0;
 
-            if (!_tones.Contains(tone) || tone.StreamSize <= 0)
+            if (!OwnsTone(tone) || tone.StreamSize <= 0)
                 return false;
 
-            byte[] data = Data;
+            BankData data = _data;
             if (!TryFindRiffChunk(data, tone.SubfileOffset, tone.StreamSize, "smpl", out _, out int smplDataOffset, out int smplSize, out _) ||
                 smplSize < 60 ||
                 ReadU32LE(data, smplDataOffset + 28) == 0)
@@ -273,7 +350,7 @@ namespace ATRACTool_Reloaded
 
             uint rawStart = ReadU32LE(data, smplDataOffset + 44);
             uint rawEnd = ReadU32LE(data, smplDataOffset + 48);
-            if (rawEnd <= rawStart || rawStart > int.MaxValue || rawEnd > int.MaxValue)
+            if (rawEnd < rawStart || rawStart > int.MaxValue || rawEnd > int.MaxValue)
                 return false;
 
             TryReadRiffWaveSampleRate(data, tone.SubfileOffset, tone.StreamSize, out sampleRate);
@@ -314,48 +391,24 @@ namespace ATRACTool_Reloaded
         public static void WriteSingleToneBank(string encodedSubfilePath, string outputPath, string bankName, string toneName, Nus3RiffLoopPoints? loopPoints = null, Nus3BankBuildFlavor flavor = Nus3BankBuildFlavor.Nus3Bank)
         {
             FormMain.DebugInfo($"[Nus3Bank] Write single tone started. input={encodedSubfilePath}, output={outputPath}, flavor={flavor}");
-            if (loopPoints.HasValue)
-            {
-                byte[] subfile = File.ReadAllBytes(encodedSubfilePath);
-                WriteSingleToneBank(subfile, outputPath, bankName, toneName, loopPoints, flavor);
-            }
-            else
-            {
-                long length = GetExistingFileLength(encodedSubfilePath);
-                ValidateSubfileSize(length);
-                ValidateNub2StreamCodecFromFile(encodedSubfilePath, length, flavor);
-
-                bankName = SanitizeAsciiToken(bankName, "bank");
-                toneName = SanitizeAsciiToken(toneName, bankName);
-
-                byte[] tone = BuildToneChunkData(toneName, checked((uint)length), flavor);
-                using var prepared = new Nus3PreparedPackStream(
-                    string.Empty,
-                    0,
-                    length,
-                    data: null,
-                    filePath: encodedSubfilePath,
-                    deleteFileOnDispose: false);
-                WriteToneBankFromPreparedStreams(outputPath, bankName, tone, [prepared], length, flavor);
-            }
+            var input = new Nus3BankEncodeStream { DataPath = encodedSubfilePath, LoopPoints = loopPoints };
+            WriteSinglePreparedTone(PreparePackStream(input, flavor), outputPath, bankName, toneName, flavor);
             FormMain.DebugInfo($"[Nus3Bank] Write single tone completed. output={outputPath}");
         }
 
         public static void WriteSingleToneBank(byte[] encodedSubfile, string outputPath, string bankName, string toneName, Nus3RiffLoopPoints? loopPoints = null, Nus3BankBuildFlavor flavor = Nus3BankBuildFlavor.Nus3Bank)
         {
-            if (encodedSubfile.Length == 0)
-                throw new InvalidDataException("The encoded subfile is empty.");
+            var input = new Nus3BankEncodeStream { Data = encodedSubfile, LoopPoints = loopPoints };
+            WriteSinglePreparedTone(PreparePackStream(input, flavor), outputPath, bankName, toneName, flavor);
+        }
 
-            if (loopPoints.HasValue)
-                encodedSubfile = EnsureRiffLoopChunk(encodedSubfile, loopPoints.Value);
-
-            ValidateNub2StreamCodec(encodedSubfile, flavor);
-
+        private static void WriteSinglePreparedTone(Nus3PreparedPackStream prepared, string outputPath,
+            string bankName, string toneName, Nus3BankBuildFlavor flavor)
+        {
             bankName = SanitizeAsciiToken(bankName, "bank");
             toneName = SanitizeAsciiToken(toneName, bankName);
-
-            byte[] tone = BuildToneChunkData(toneName, checked((uint)encodedSubfile.Length), flavor);
-            WriteToneBank(outputPath, bankName, tone, encodedSubfile, flavor);
+            byte[] tone = BuildToneChunkData(toneName, checked((uint)prepared.Length), flavor);
+            WriteToneBankFromPreparedStreams(outputPath, bankName, tone, [prepared], prepared.Length, flavor);
         }
 
         public static void WriteMultiToneBank(IReadOnlyList<Nus3BankEncodeStream> streams, string outputPath, string bankName, Nus3BankBuildFlavor flavor = Nus3BankBuildFlavor.Nus3Bank)
@@ -367,56 +420,35 @@ namespace ATRACTool_Reloaded
             bankName = SanitizeAsciiToken(bankName, "bank");
 
             var preparedStreams = new List<Nus3PreparedPackStream>(streams.Count);
-            try
+            var toneEntries = new List<Nus3TonePackEntry>(streams.Count);
+            long packPosition = 0;
+
+            for (int i = 0; i < streams.Count; i++)
             {
-                var toneEntries = new List<Nus3TonePackEntry>(streams.Count);
-                long packPosition = 0;
+                Nus3PreparedPackStream prepared = PreparePackStream(streams[i], flavor);
+                string toneName = SanitizeAsciiToken(streams[i].Name, $"tone_{i:D4}");
 
-                for (int i = 0; i < streams.Count; i++)
-                {
-                    Nus3PreparedPackStream prepared = PreparePackStream(streams[i], flavor);
-                    string toneName = SanitizeAsciiToken(streams[i].Name, $"tone_{i:D4}");
-
-                    long streamRelativeOffset = Align(packPosition, 0x10);
-                    long streamEnd = checked(streamRelativeOffset + prepared.Length);
-                    if (streamRelativeOffset > uint.MaxValue || prepared.Length > uint.MaxValue || streamEnd > uint.MaxValue)
-                        throw new InvalidDataException("The NUS3BANK is too large.");
-
-                    prepared.Name = toneName;
-                    prepared.StreamRelativeOffset = streamRelativeOffset;
-                    toneEntries.Add(new Nus3TonePackEntry(
-                        toneName,
-                        checked((uint)streamRelativeOffset),
-                        checked((uint)prepared.Length)));
-
-                    preparedStreams.Add(prepared);
-                    packPosition = streamEnd;
-                }
-
-                if (packPosition > uint.MaxValue)
+                long streamRelativeOffset = Align(packPosition, 0x10);
+                long streamEnd = checked(streamRelativeOffset + prepared.Length);
+                if (streamRelativeOffset > uint.MaxValue || prepared.Length > uint.MaxValue || streamEnd > uint.MaxValue)
                     throw new InvalidDataException("The NUS3BANK is too large.");
 
-                byte[] tone = BuildToneChunkData(toneEntries, flavor);
-                WriteToneBankFromPreparedStreams(outputPath, bankName, tone, preparedStreams, packPosition, flavor);
-                FormMain.DebugInfo($"[Nus3Bank] Write multi tone completed. streams={streams.Count}, output={outputPath}");
-            }
-            finally
-            {
-                foreach (Nus3PreparedPackStream prepared in preparedStreams)
-                    prepared.Dispose();
-            }
-        }
+                prepared.StreamRelativeOffset = streamRelativeOffset;
+                toneEntries.Add(new Nus3TonePackEntry(
+                    toneName,
+                    checked((uint)streamRelativeOffset),
+                    checked((uint)prepared.Length)));
 
-        private static void WriteToneBank(string outputPath, string bankName, byte[] tone, byte[] pack, Nus3BankBuildFlavor flavor)
-        {
-            using var prepared = new Nus3PreparedPackStream(
-                string.Empty,
-                0,
-                pack.LongLength,
-                pack,
-                filePath: null,
-                deleteFileOnDispose: false);
-            WriteToneBankFromPreparedStreams(outputPath, bankName, tone, [prepared], pack.LongLength, flavor);
+                preparedStreams.Add(prepared);
+                packPosition = streamEnd;
+            }
+
+            if (packPosition > uint.MaxValue)
+                throw new InvalidDataException("The NUS3BANK is too large.");
+
+            byte[] tone = BuildToneChunkData(toneEntries, flavor);
+            WriteToneBankFromPreparedStreams(outputPath, bankName, tone, preparedStreams, packPosition, flavor);
+            FormMain.DebugInfo($"[Nus3Bank] Write multi tone completed. streams={streams.Count}, output={outputPath}");
         }
 
         private static void WriteToneBankFromPreparedStreams(
@@ -451,112 +483,104 @@ namespace ATRACTool_Reloaded
             byte[] junk = new byte[junkSize];
 
             CreateParentDirectory(outputPath);
-            using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.SequentialScan);
-            WriteAscii(fs, "NUS3");
-            WriteU32LE(fs, 0);
-            WriteAscii(fs, "BANK");
-            WriteAscii(fs, "TOC ");
-            WriteU32LE(fs, checked((uint)tocSize));
-            WriteU32LE(fs, chunkCount);
-
-            foreach (var chunk in preJunkChunks)
+            string temporaryOutputPath = outputPath + ".write-" + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                WriteAscii(fs, chunk.Id);
-                WriteU32LE(fs, checked((uint)chunk.Data.Length));
+                long outputLength;
+                using (var fs = new FileStream(temporaryOutputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.SequentialScan))
+                {
+                    WriteAscii(fs, "NUS3");
+                    WriteU32LE(fs, 0);
+                    WriteAscii(fs, "BANK");
+                    WriteAscii(fs, "TOC ");
+                    WriteU32LE(fs, checked((uint)tocSize));
+                    WriteU32LE(fs, chunkCount);
+
+                    foreach (var chunk in preJunkChunks)
+                    {
+                        WriteAscii(fs, chunk.Id);
+                        WriteU32LE(fs, checked((uint)chunk.Data.Length));
+                    }
+
+                    WriteAscii(fs, "JUNK");
+                    WriteU32LE(fs, checked((uint)junk.Length));
+                    WriteAscii(fs, "PACK");
+                    WriteU32LE(fs, checked((uint)packSize));
+
+                    foreach (var chunk in preJunkChunks)
+                    {
+                        WriteAscii(fs, chunk.Id);
+                        WriteU32LE(fs, checked((uint)chunk.Data.Length));
+                        fs.Write(chunk.Data, 0, chunk.Data.Length);
+                    }
+
+                    WriteAscii(fs, "JUNK");
+                    WriteU32LE(fs, checked((uint)junk.Length));
+                    fs.Write(junk, 0, junk.Length);
+
+                    WriteAscii(fs, "PACK");
+                    WriteU32LE(fs, checked((uint)packSize));
+                    long writtenPackBytes = 0;
+                    foreach (Nus3PreparedPackStream stream in packStreams)
+                    {
+                        WriteZeroPadding(fs, checked(stream.StreamRelativeOffset - writtenPackBytes));
+                        writtenPackBytes = stream.StreamRelativeOffset;
+                        stream.CopyTo(fs);
+                        writtenPackBytes = checked(writtenPackBytes + stream.Length);
+                    }
+
+                    if (writtenPackBytes != packSize)
+                        throw new InvalidDataException("The NUS3BANK PACK size does not match the stream data.");
+
+                    if (fs.Length > uint.MaxValue)
+                        throw new InvalidDataException("The NUS3BANK is too large.");
+
+                    fs.Position = 0x04;
+                    WriteU32LE(fs, checked((uint)(fs.Length - 8)));
+                    outputLength = fs.Length;
+                }
+
+                File.Move(temporaryOutputPath, outputPath, overwrite: true);
+                FormMain.DebugInfo($"[Nus3Bank] Bank file written. output={outputPath}, bytes={outputLength}, flavor={flavor}");
             }
-
-            WriteAscii(fs, "JUNK");
-            WriteU32LE(fs, checked((uint)junk.Length));
-            WriteAscii(fs, "PACK");
-            WriteU32LE(fs, checked((uint)packSize));
-
-            foreach (var chunk in preJunkChunks)
+            finally
             {
-                WriteAscii(fs, chunk.Id);
-                WriteU32LE(fs, checked((uint)chunk.Data.Length));
-                fs.Write(chunk.Data, 0, chunk.Data.Length);
+                try
+                {
+                    if (File.Exists(temporaryOutputPath))
+                        File.Delete(temporaryOutputPath);
+                }
+                catch (Exception ex)
+                {
+                    FormMain.DebugWarn($"[Nus3Bank] Failed to remove partial bank file. path={temporaryOutputPath}, error={ex.Message}");
+                }
             }
-
-            WriteAscii(fs, "JUNK");
-            WriteU32LE(fs, checked((uint)junk.Length));
-            fs.Write(junk, 0, junk.Length);
-
-            WriteAscii(fs, "PACK");
-            WriteU32LE(fs, checked((uint)packSize));
-            long writtenPackBytes = 0;
-            foreach (Nus3PreparedPackStream stream in packStreams)
-            {
-                WriteZeroPadding(fs, checked(stream.StreamRelativeOffset - writtenPackBytes));
-                writtenPackBytes = stream.StreamRelativeOffset;
-                stream.CopyTo(fs);
-                writtenPackBytes = checked(writtenPackBytes + stream.Length);
-            }
-
-            if (writtenPackBytes != packSize)
-                throw new InvalidDataException("The NUS3BANK PACK size does not match the stream data.");
-
-            if (fs.Length > uint.MaxValue)
-                throw new InvalidDataException("The NUS3BANK is too large.");
-
-            fs.Position = 0x04;
-            WriteU32LE(fs, checked((uint)(fs.Length - 8)));
-            FormMain.DebugInfo($"[Nus3Bank] Bank file written. output={outputPath}, bytes={fs.Length}, flavor={flavor}");
         }
 
         private static Nus3PreparedPackStream PreparePackStream(Nus3BankEncodeStream stream, Nus3BankBuildFlavor flavor)
         {
-            if (!string.IsNullOrWhiteSpace(stream.DataPath))
-                return PreparePackStreamFromFile(stream.DataPath, stream.LoopPoints, flavor);
-
-            if (stream.Data.Length == 0)
-                throw new InvalidDataException("A NUS3BANK stream is empty.");
-
-            byte[] subfile = stream.LoopPoints.HasValue
-                ? EnsureRiffLoopChunk(stream.Data, stream.LoopPoints.Value)
-                : stream.Data;
-
-            ValidateSubfileSize(subfile.LongLength);
-            ValidateNub2StreamCodec(subfile, flavor);
-            return new Nus3PreparedPackStream(
-                string.Empty,
-                0,
-                subfile.LongLength,
-                subfile,
-                filePath: null,
-                deleteFileOnDispose: false);
-        }
-
-        private static Nus3PreparedPackStream PreparePackStreamFromFile(string path, Nus3RiffLoopPoints? loopPoints, Nus3BankBuildFlavor flavor)
-        {
-            long length = GetExistingFileLength(path);
+            bool fromFile = !string.IsNullOrWhiteSpace(stream.DataPath);
+            long length = fromFile ? GetExistingFileLength(stream.DataPath!) : stream.Data.LongLength;
             ValidateSubfileSize(length);
+            if (fromFile && !stream.LoopPoints.HasValue)
+                ValidateNub2StreamCodecFromFile(stream.DataPath!, length, flavor);
 
-            if (!loopPoints.HasValue)
+            LoopEdit? edit = null;
+            if (stream.LoopPoints.HasValue || (!fromFile && flavor == Nus3BankBuildFlavor.Nub2))
             {
-                ValidateNub2StreamCodecFromFile(path, length, flavor);
-                return new Nus3PreparedPackStream(
-                    string.Empty,
-                    0,
-                    length,
-                    data: null,
-                    filePath: path,
-                    deleteFileOnDispose: false);
+                using var file = fromFile ? File.OpenRead(stream.DataPath!) : null;
+                var source = file == null ? new BankData(stream.Data) : new BankData(file);
+                if (source.Length != length)
+                    throw new InvalidDataException("The NUS3BANK stream length changed before writing.");
+                if (flavor == Nus3BankBuildFlavor.Nub2 && DetectSubfileCodec(source, 0, source.Length) != Nus3SubfileCodec.Atrac3)
+                    throw new InvalidDataException("NUB2 output supports ATRAC3/ATRAC3+ RIFF streams only.");
+                if (stream.LoopPoints is { } points)
+                    edit = PrepareLoopEdit(source, points);
             }
 
-            byte[] original = File.ReadAllBytes(path);
-            byte[] subfile = EnsureRiffLoopChunk(original, loopPoints.Value);
-            ValidateSubfileSize(subfile.LongLength);
-            ValidateNub2StreamCodec(subfile, flavor);
-
-            string tempPath = Path.Combine(Path.GetTempPath(), "ATRACTool_Reloaded_" + Guid.NewGuid().ToString("N") + ".pack");
-            File.WriteAllBytes(tempPath, subfile);
-            return new Nus3PreparedPackStream(
-                string.Empty,
-                0,
-                subfile.LongLength,
-                data: null,
-                filePath: tempPath,
-                deleteFileOnDispose: true);
+            var prepared = new Nus3PreparedPackStream(stream, length, edit);
+            ValidateSubfileSize(prepared.Length);
+            return prepared;
         }
 
         private static long GetExistingFileLength(string path)
@@ -580,12 +604,31 @@ namespace ATRACTool_Reloaded
                 throw new InvalidDataException("The NUS3BANK stream is too large.");
         }
 
+        private static void CopyBytes(Stream source, Stream destination, int count, CancellationToken token)
+        {
+            if (count == 0) return;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(Math.Min(65536, count));
+            try
+            {
+                while (count > 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int read = Math.Min(buffer.Length, count);
+                    source.ReadExactly(buffer.AsSpan(0, read));
+                    destination.Write(buffer, 0, read);
+                    count -= read;
+                }
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+        }
+
         private static void WriteZeroPadding(Stream stream, long count)
         {
             if (count < 0)
                 throw new InvalidDataException("The NUS3BANK stream offsets are invalid.");
 
             Span<byte> zeroes = stackalloc byte[16];
+            zeroes.Clear();
             while (count > 0)
             {
                 int write = (int)Math.Min(zeroes.Length, count);
@@ -594,64 +637,38 @@ namespace ATRACTool_Reloaded
             }
         }
 
-        private sealed class Nus3PreparedPackStream : IDisposable
-        {
-            public Nus3PreparedPackStream(string name, long streamRelativeOffset, long length, byte[]? data, string? filePath, bool deleteFileOnDispose)
-            {
-                Name = name;
-                StreamRelativeOffset = streamRelativeOffset;
-                Length = length;
-                Data = data;
-                FilePath = filePath;
-                DeleteFileOnDispose = deleteFileOnDispose;
-            }
+        private sealed record LoopEdit(int Offset, int ReplacedBytes, byte[] Bytes, bool ResizeRiff);
 
-            public string Name { get; set; }
+        private sealed class Nus3PreparedPackStream(Nus3BankEncodeStream input, long sourceLength, LoopEdit? edit)
+        {
             public long StreamRelativeOffset { get; set; }
-            public long Length { get; }
-            private byte[]? Data { get; }
-            private string? FilePath { get; }
-            private bool DeleteFileOnDispose { get; }
+            public long Length { get; } = sourceLength + (edit == null ? 0 : edit.Bytes.Length - edit.ReplacedBytes);
 
             public void CopyTo(Stream destination)
             {
-                if (Data is not null)
-                {
-                    if (Data.LongLength != Length)
-                        throw new InvalidDataException("The NUS3BANK stream length changed before writing.");
-
-                    destination.Write(Data, 0, Data.Length);
-                    return;
-                }
-
-                if (string.IsNullOrWhiteSpace(FilePath))
-                    throw new InvalidDataException("The NUS3BANK stream source is invalid.");
-
-                using var source = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.SequentialScan);
-                if (source.Length != Length)
+                using Stream source = string.IsNullOrWhiteSpace(input.DataPath)
+                    ? new MemoryStream(input.Data, writable: false)
+                    : File.OpenRead(input.DataPath);
+                if (source.Length != sourceLength)
                     throw new InvalidDataException("The NUS3BANK stream length changed before writing.");
 
-                source.CopyTo(destination);
-            }
-
-            public void Dispose()
-            {
-                if (!DeleteFileOnDispose || string.IsNullOrWhiteSpace(FilePath))
-                    return;
-
-                try
+                if (edit != null)
                 {
-                    if (File.Exists(FilePath))
-                        File.Delete(FilePath);
+                    if (edit.ResizeRiff)
+                    {
+                        destination.Write("RIFF"u8);
+                        WriteU32LE(destination, checked((uint)(Length - 8)));
+                        source.Position = 8;
+                    }
+                    CopyBytes(source, destination, checked(edit.Offset - (int)source.Position), CancellationToken.None);
+                    destination.Write(edit.Bytes);
+                    source.Position += edit.ReplacedBytes;
                 }
-                catch
-                {
-                    // Temporary pack files are best-effort cleanup.
-                }
+                source.CopyTo(destination, 65536);
             }
         }
 
-        private static List<Nus3Tone> ParseTones(byte[] data, Nus3Chunk toneChunk, Nus3Chunk packChunk)
+        private static List<Nus3Tone> ParseTones(BankData data, Nus3Chunk toneChunk, Nus3Chunk packChunk)
         {
             if (toneChunk.Size < 4)
                 throw new InvalidDataException("The TONE chunk is too small.");
@@ -661,7 +678,7 @@ namespace ATRACTool_Reloaded
             if (count > 100000 || tableEnd > toneChunk.DataOffset + toneChunk.Size)
                 throw new InvalidDataException("The TONE table is invalid.");
 
-            var tones = new List<Nus3Tone>();
+            var tones = new List<Nus3Tone>((int)count);
             for (int i = 0; i < count; i++)
             {
                 int tableEntry = toneChunk.DataOffset + 4 + i * 8;
@@ -680,6 +697,7 @@ namespace ATRACTool_Reloaded
                     continue;
                 }
 
+                tone.ListIndex = tones.Count;
                 tones.Add(tone);
             }
 
@@ -687,7 +705,7 @@ namespace ATRACTool_Reloaded
         }
 
         private static bool TryParseToneRecord(
-            byte[] data,
+            BankData data,
             int index,
             int recordOffset,
             int recordEnd,
@@ -712,7 +730,7 @@ namespace ATRACTool_Reloaded
                 return false;
 
             int nameLen = data[p];
-            if (nameLen <= 0 || p + 1 + nameLen > recordEnd)
+            if (nameLen <= 0 || recordEnd - p - 1 < nameLen)
                 return false;
 
             string name = ReadString(data, p + 1, nameLen - 1);
@@ -740,7 +758,7 @@ namespace ATRACTool_Reloaded
         }
 
         private static bool TryReadToneStreamReference(
-            byte[] data,
+            BankData data,
             int preferredOffset,
             int recordOffset,
             int recordEnd,
@@ -757,7 +775,7 @@ namespace ATRACTool_Reloaded
                 return true;
             }
 
-            for (int p = Align(recordOffset, 4); p + 16 <= recordEnd; p += 4)
+            for (int p = Align(recordOffset, 4); p <= recordEnd - 16; p += 4)
             {
                 if (p == preferredOffset)
                     continue;
@@ -769,7 +787,7 @@ namespace ATRACTool_Reloaded
                 }
             }
 
-            for (int p = Align(recordOffset, 4); p + 16 <= recordEnd; p += 4)
+            for (int p = Align(recordOffset, 4); p <= recordEnd - 16; p += 4)
             {
                 if (p == preferredOffset)
                     continue;
@@ -790,7 +808,7 @@ namespace ATRACTool_Reloaded
         }
 
         private static bool TryReadToneStreamReferenceAt(
-            byte[] data,
+            BankData data,
             int offset,
             int recordEnd,
             Nus3Chunk packChunk,
@@ -807,7 +825,7 @@ namespace ATRACTool_Reloaded
             subfileOffset = 0;
             codec = Nus3SubfileCodec.Unknown;
 
-            if (offset < 0 || offset + 16 > recordEnd)
+            if (offset < 0 || offset > recordEnd - 16)
                 return false;
 
             uint link0 = ReadU32LE(data, offset);
@@ -834,9 +852,9 @@ namespace ATRACTool_Reloaded
             return true;
         }
 
-        private static Nus3SubfileCodec DetectSubfileCodec(byte[] data, int offset, int size)
+        private static Nus3SubfileCodec DetectSubfileCodec(BankData data, int offset, int size)
         {
-            if (size < 4 || offset < 0 || offset + size > data.Length)
+            if (size < 4 || offset < 0 || offset > data.Length - size)
                 return Nus3SubfileCodec.Unknown;
 
             string signature = ReadAscii(data, offset, 4);
@@ -849,26 +867,28 @@ namespace ATRACTool_Reloaded
             };
         }
 
-        private static Nus3SubfileCodec DetectRiffCodec(byte[] data, int offset, int size)
+        private static Nus3SubfileCodec DetectRiffCodec(BankData data, int offset, int size)
         {
             if (size < 12 || ReadAscii(data, offset + 8, 4) != "WAVE")
                 return Nus3SubfileCodec.RiffUnknown;
 
             int riffEnd = offset + size;
             int p = offset + 12;
-            while (p + 8 <= riffEnd)
+            while (p <= riffEnd - 8)
             {
                 string id = ReadAscii(data, p, 4);
-                int payloadSize = checked((int)ReadU32LE(data, p + 4));
                 int payloadOffset = p + 8;
-                int next = payloadOffset + payloadSize + (payloadSize & 1);
-                if (payloadSize < 0 || payloadOffset + payloadSize > riffEnd || next < p)
+                uint sizeField = ReadU32LE(data, p + 4);
+                if (sizeField > riffEnd - payloadOffset)
                     break;
 
+                int payloadSize = (int)sizeField;
                 if (id == "fmt ")
-                    return DetectWaveFormat(data, payloadOffset, payloadSize);
+                    return DetectWaveFormat(data.Slice(payloadOffset, Math.Min(payloadSize, 40)));
 
-                p = next;
+                long next = (long)payloadOffset + payloadSize + (payloadSize & 1);
+                if (next > riffEnd) break;
+                p = (int)next;
             }
 
             return Nus3SubfileCodec.RiffUnknown;
@@ -900,7 +920,7 @@ namespace ATRACTool_Reloaded
 
             try
             {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.SequentialScan);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
                 if (!TryReadRiffHeader(fs, out long riffEnd))
                     return false;
 
@@ -928,7 +948,7 @@ namespace ATRACTool_Reloaded
 
                         uint rawStart = BinaryPrimitives.ReadUInt32LittleEndian(smplData.Slice(44, 4));
                         uint rawEnd = BinaryPrimitives.ReadUInt32LittleEndian(smplData.Slice(48, 4));
-                        if (rawEnd <= rawStart)
+                        if (rawEnd < rawStart)
                             return false;
 
                         loopStart = rawStart;
@@ -956,7 +976,7 @@ namespace ATRACTool_Reloaded
 
             try
             {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.SequentialScan);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
                 if (!TryReadRiffHeader(fs, out long riffEnd))
                     return false;
 
@@ -1001,7 +1021,7 @@ namespace ATRACTool_Reloaded
 
             try
             {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 81920, FileOptions.RandomAccess);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.RandomAccess);
                 if (!TryReadRiffHeader(fs, out long riffEnd))
                     return false;
 
@@ -1048,7 +1068,7 @@ namespace ATRACTool_Reloaded
         private static bool TryReadRiffWaveSampleRateFromFile(string path, out int sampleRate)
         {
             sampleRate = 0;
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.SequentialScan);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
             if (!TryReadRiffHeader(fs, out long riffEnd))
                 return false;
 
@@ -1064,12 +1084,7 @@ namespace ATRACTool_Reloaded
             return true;
         }
 
-        private static bool TryReadRiffWaveSampleRate(byte[] data, out int sampleRate)
-        {
-            return TryReadRiffWaveSampleRate(data, 0, data.Length, out sampleRate);
-        }
-
-        private static bool TryReadRiffWaveSampleRate(byte[] data, int offset, int length, out int sampleRate)
+        private static bool TryReadRiffWaveSampleRate(BankData data, int offset, int length, out int sampleRate)
         {
             sampleRate = 0;
             if (!TryFindRiffChunk(data, offset, length, "fmt ", out _, out int fmtDataOffset, out int fmtSize, out _) || fmtSize < 8)
@@ -1083,27 +1098,46 @@ namespace ATRACTool_Reloaded
             return true;
         }
 
-        private static byte[] EnsureRiffLoopChunk(byte[] encodedSubfile, Nus3RiffLoopPoints loopPoints)
+        // Keep audio in the source stream. Only the smpl bytes and, for insertion,
+        // the RIFF size differ in the final PACK.
+        private static LoopEdit? PrepareLoopEdit(BankData data, Nus3RiffLoopPoints loopPoints)
         {
-            if (!loopPoints.TryGetRiffLoop(out uint loopStart, out uint loopEnd) ||
-                !TryReadRiffWaveSampleRate(encodedSubfile, out int sampleRate))
+            if (!loopPoints.TryGetRiffLoop(out uint start, out uint end) ||
+                !TryReadRiffWaveSampleRate(data, 0, data.Length, out int rate) ||
+                !IsRiffWave(data, 0, data.Length, out int riffEnd))
+                return null;
+
+            int insertAt = riffEnd;
+            int replaced = 0;
+            for (int p = 12; p <= riffEnd - 8;)
             {
-                return encodedSubfile;
+                if (!TryReadRiffChunkHeader(data, p, riffEnd, out string id, out int size, out int next))
+                    throw new InvalidDataException("Invalid RIFF chunk while adding loop metadata.");
+
+                if (id == "smpl")
+                {
+                    if (size >= 60)
+                    {
+                        int offset = p + 8 + 28;
+                        byte[] bytes = data.Slice(offset, 24).ToArray();
+                        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) == 0)
+                            WriteU32LE(bytes, 0, 1);
+                        WriteU32LE(bytes, 16, start);
+                        WriteU32LE(bytes, 20, end);
+                        return new LoopEdit(offset, bytes.Length, bytes, false);
+                    }
+                    insertAt = p;
+                    replaced = next - p;
+                    break;
+                }
+                if (id == "data" && insertAt == riffEnd)
+                    insertAt = p;
+                p = next;
             }
 
-            if (TryFindRiffChunk(encodedSubfile, "smpl", out _, out int smplDataOffset, out int smplSize, out _) && smplSize >= 60)
-            {
-                byte[] copy = encodedSubfile.ToArray();
-                if (ReadU32LE(copy, smplDataOffset + 28) == 0)
-                    WriteU32LE(copy, smplDataOffset + 28, 1);
-
-                WriteU32LE(copy, smplDataOffset + 44, loopStart);
-                WriteU32LE(copy, smplDataOffset + 48, loopEnd);
-                return copy;
-            }
-
-            byte[] smplPayload = BuildSmplChunkData(sampleRate, loopStart, loopEnd);
-            return RebuildRiffWithSmpl(encodedSubfile, smplPayload);
+            using var chunk = new MemoryStream(68);
+            WriteRiffChunk(chunk, "smpl", BuildSmplChunkData(rate, start, end));
+            return new LoopEdit(insertAt, replaced, chunk.ToArray(), true);
         }
 
         private static byte[] BuildSmplChunkData(int sampleRate, uint loopStart, uint loopEnd)
@@ -1127,59 +1161,6 @@ namespace ATRACTool_Reloaded
             return ms.ToArray();
         }
 
-        private static byte[] RebuildRiffWithSmpl(byte[] source, byte[] smplPayload)
-        {
-            if (!IsRiffWave(source, out int riffEnd))
-                return source;
-
-            using var ms = new MemoryStream(source.Length + smplPayload.Length + 8);
-            WriteAscii(ms, "RIFF");
-            WriteU32LE(ms, 0);
-            WriteAscii(ms, "WAVE");
-
-            bool inserted = false;
-            int p = 12;
-            while (p + 8 <= riffEnd)
-            {
-                if (!TryReadRiffChunkHeader(source, p, riffEnd, out string id, out int payloadSize, out int next))
-                    break;
-
-                if (id == "smpl")
-                {
-                    if (!inserted)
-                    {
-                        WriteRiffChunk(ms, "smpl", smplPayload);
-                        inserted = true;
-                    }
-
-                    p = next;
-                    continue;
-                }
-
-                if (!inserted && id == "data")
-                {
-                    WriteRiffChunk(ms, "smpl", smplPayload);
-                    inserted = true;
-                }
-
-                ms.Write(source.AsSpan(p, next - p));
-                p = next;
-            }
-
-            if (!inserted)
-                WriteRiffChunk(ms, "smpl", smplPayload);
-
-            if (riffEnd < source.Length)
-                ms.Write(source.AsSpan(riffEnd));
-
-            if (ms.Length > uint.MaxValue + 8L)
-                return source;
-
-            byte[] result = ms.ToArray();
-            WriteU32LE(result, 4, checked((uint)(result.Length - 8)));
-            return result;
-        }
-
         private static (int Start, int End) GetLoopReadAdjustments(Nus3SubfileCodec codec, int sampleRate, bool isAtrac3Ps3)
         {
             return codec switch
@@ -1195,12 +1176,7 @@ namespace ATRACTool_Reloaded
             };
         }
 
-        private static bool TryFindRiffChunk(byte[] data, string chunkId, out int chunkOffset, out int dataOffset, out int payloadSize, out int nextOffset)
-        {
-            return TryFindRiffChunk(data, 0, data.Length, chunkId, out chunkOffset, out dataOffset, out payloadSize, out nextOffset);
-        }
-
-        private static bool TryFindRiffChunk(byte[] data, int offset, int length, string chunkId, out int chunkOffset, out int dataOffset, out int payloadSize, out int nextOffset)
+        private static bool TryFindRiffChunk(BankData data, int offset, int length, string chunkId, out int chunkOffset, out int dataOffset, out int payloadSize, out int nextOffset)
         {
             chunkOffset = 0;
             dataOffset = 0;
@@ -1211,7 +1187,7 @@ namespace ATRACTool_Reloaded
                 return false;
 
             int p = offset + 12;
-            while (p + 8 <= riffEnd)
+            while (p <= riffEnd - 8)
             {
                 if (!TryReadRiffChunkHeader(data, p, riffEnd, out string id, out int chunkSize, out int next))
                     return false;
@@ -1231,13 +1207,13 @@ namespace ATRACTool_Reloaded
             return false;
         }
 
-        private static bool TryReadRiffChunkHeader(byte[] data, int offset, int riffEnd, out string id, out int payloadSize, out int nextOffset)
+        private static bool TryReadRiffChunkHeader(BankData data, int offset, int riffEnd, out string id, out int payloadSize, out int nextOffset)
         {
             id = string.Empty;
             payloadSize = 0;
             nextOffset = 0;
 
-            if (offset + 8 > riffEnd)
+            if (offset > riffEnd - 8)
                 return false;
 
             id = ReadAscii(data, offset, 4);
@@ -1254,12 +1230,7 @@ namespace ATRACTool_Reloaded
             return true;
         }
 
-        private static bool IsRiffWave(byte[] data, out int riffEnd)
-        {
-            return IsRiffWave(data, 0, data.Length, out riffEnd);
-        }
-
-        private static bool IsRiffWave(byte[] data, int offset, int length, out int riffEnd)
+        private static bool IsRiffWave(BankData data, int offset, int length, out int riffEnd)
         {
             riffEnd = 0;
             if (offset < 0 || length < 12 || offset > data.Length || length > data.Length - offset ||
@@ -1284,14 +1255,6 @@ namespace ATRACTool_Reloaded
             stream.Write(payload, 0, payload.Length);
             if ((payload.Length & 1) != 0)
                 stream.WriteByte(0);
-        }
-
-        private static Nus3SubfileCodec DetectWaveFormat(byte[] data, int offset, int size)
-        {
-            if (offset < 0 || size < 0 || offset > data.Length || size > data.Length - offset)
-                return Nus3SubfileCodec.RiffUnknown;
-
-            return DetectWaveFormat(data.AsSpan(offset, size));
         }
 
         private static Nus3SubfileCodec DetectWaveFormat(ReadOnlySpan<byte> data)
@@ -1329,15 +1292,6 @@ namespace ATRACTool_Reloaded
             return Nus3SubfileCodec.RiffUnknown;
         }
 
-        private static void ValidateNub2StreamCodec(byte[] subfile, Nus3BankBuildFlavor flavor)
-        {
-            if (flavor != Nus3BankBuildFlavor.Nub2)
-                return;
-
-            if (DetectSubfileCodec(subfile, 0, subfile.Length) != Nus3SubfileCodec.Atrac3)
-                throw new InvalidDataException("NUB2 output supports ATRAC3/ATRAC3+ RIFF streams only.");
-        }
-
         private static void ValidateNub2StreamCodecFromFile(string path, long length, Nus3BankBuildFlavor flavor)
         {
             if (flavor != Nus3BankBuildFlavor.Nub2)
@@ -1352,7 +1306,7 @@ namespace ATRACTool_Reloaded
             if (length < 4)
                 return Nus3SubfileCodec.Unknown;
 
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.SequentialScan);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
             Span<byte> signature = stackalloc byte[4];
             if (!TryReadExactly(fs, signature))
                 return Nus3SubfileCodec.Unknown;
@@ -1601,9 +1555,9 @@ namespace ATRACTool_Reloaded
             return result.Length == 0 ? fallback : result;
         }
 
-        private static string ReadAscii(byte[] data, int offset, int length)
+        private static string ReadAscii(BankData data, int offset, int length)
         {
-            return Encoding.ASCII.GetString(data, offset, length);
+            return Encoding.ASCII.GetString(data.Slice(offset, length));
         }
 
         private static bool AsciiEquals(ReadOnlySpan<byte> data, string value)
@@ -1635,24 +1589,15 @@ namespace ATRACTool_Reloaded
             return true;
         }
 
-        private static string ReadString(byte[] data, int offset, int length)
+        private static string ReadString(BankData data, int offset, int length)
         {
             if (length <= 0) return string.Empty;
-            int actualLength = length;
-            while (actualLength > 0 && data[offset + actualLength - 1] == 0)
-                actualLength--;
-
-            return Encoding.UTF8.GetString(data, offset, actualLength);
+            return Encoding.UTF8.GetString(data.Slice(offset, length).TrimEnd((byte)0));
         }
 
-        private static ushort ReadU16LE(byte[] data, int offset)
+        private static uint ReadU32LE(BankData data, int offset)
         {
-            return BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset, 2));
-        }
-
-        private static uint ReadU32LE(byte[] data, int offset)
-        {
-            return BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(offset, 4));
+            return BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
         }
 
         private static void WriteU16LE(byte[] data, int offset, ushort value)

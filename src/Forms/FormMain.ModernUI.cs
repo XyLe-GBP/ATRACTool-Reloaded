@@ -113,14 +113,11 @@ namespace ATRACTool_Reloaded
 
         private static string InvokeFormDebugFunction(FormProgress form, string functionName)
         {
-            if (form is null || form.IsDisposed || form.Disposing || !form.IsHandleCreated)
-            {
+            if (form is null || form.Dispatcher.HasShutdownStarted)
                 return "FormProgress is not available.";
-            }
-
-            return form.InvokeRequired
-                ? (string)form.Invoke(new Func<string>(() => form.ExecuteDebugFunction(functionName)))
-                : form.ExecuteDebugFunction(functionName);
+            return form.Dispatcher.Invoke(() => form.IsDisposed || !form.IsLoaded
+                ? "FormProgress is not available."
+                : form.ExecuteDebugFunction(functionName));
         }
 
         public string ExecuteDebugFunction(string functionName)
@@ -196,10 +193,14 @@ namespace ATRACTool_Reloaded
             ModernTheme.Apply(this);
         }
 
-        protected override void OnShown(EventArgs e)
+        protected override async void OnShown(EventArgs e)
         {
+            // Keep the update prompt and debug window placement behind splash completion.
+            await _startupTask;
+            if (_isClosing || IsDisposed || Disposing) return;
             base.OnShown(e);
-            _ = PlaceDebugWindowBehindMainWhenReadyAsync();
+            if (Common.Utils.GetBool("Debugmode", false))
+                _ = PlaceDebugWindowBehindMainWhenReadyAsync();
         }
     }
 }

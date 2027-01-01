@@ -1,7 +1,5 @@
 ﻿using System.Diagnostics;
-using System.Drawing.Imaging;
 using System.IO;
-using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -59,7 +57,6 @@ namespace ATRACTool_Reloaded
             FileVersionInfo ver = FileVersionInfo.GetVersionInfo(System.Windows.Forms.Application.ExecutablePath);
             TextBlock_Version.Text = "Version " + (ver.FileVersion ?? "0.0.0.0");
 
-            Config.Load(Common.xmlpath);
             Screen? screen = null;
             
             try
@@ -79,16 +76,15 @@ namespace ATRACTool_Reloaded
                         {
                             string splashImagePath = Utils.GetString("SplashImage_Path");
                             FormMain.DebugInfo($"[WindowSplash] Loading custom splash image. path={splashImagePath}");
-                            using Bitmap cimg = new(splashImagePath);
-                            ApplySplashImage(cimg, screen, "custom");
+                            using var file = File.OpenRead(splashImagePath);
+                            ApplySplashImage(file, screen, "custom");
                             break;
                         }
                     case false:
                         {
                             FormMain.DebugInfo("[WindowSplash] Loading default splash image.");
 
-                            using Bitmap cimg = new(Properties.Resources.SIE_White);
-                            ApplySplashImage(cimg, screen, "default");
+                            ApplyDefaultSplashImage(screen);
 
                             break;
                         }
@@ -99,17 +95,29 @@ namespace ATRACTool_Reloaded
                 FormMain.DebugWarn($"[WindowSplash] Splash load failed. Falling back to default. error={ex.Message}");
 
                 Generic.GlobalException = ex;
-                using Bitmap cimg = new(Properties.Resources.SIE_White);
-                ApplySplashImage(cimg, screen ?? Screen.PrimaryScreen, "default-fallback");
+                ApplyDefaultSplashImage(screen ?? Screen.PrimaryScreen);
             }
             FormMain.DebugInfo("[WindowSplash] Load completed.");
         }
 
-        private void ApplySplashImage(Bitmap bitmap, Screen? screen, string source)
+        private void ApplyDefaultSplashImage(Screen? screen)
+        {
+            var uri = new Uri("/ATRACTool-Reloaded;component/Properties/SIE_White.png", UriKind.Relative);
+            using var stream = System.Windows.Application.GetResourceStream(uri).Stream;
+            ApplySplashImage(stream, screen, "default");
+        }
+
+        private void ApplySplashImage(Stream stream, Screen? screen, string source)
         {
             SetSplashWindowBounds(screen);
-            image.Source = BIMG.ToBitmapImage(bitmap);
-            FormMain.DebugInfo($"[WindowSplash] Splash image applied. source={source}, imageSize={bitmap.Width}x{bitmap.Height}, windowSize={Width:0}x{Height:0}");
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            image.Source = bitmap;
+            FormMain.DebugInfo($"[WindowSplash] Splash image applied. source={source}, imageSize={bitmap.PixelWidth}x{bitmap.PixelHeight}, windowSize={Width:0}x{Height:0}");
         }
 
         private void SetSplashWindowBounds(Screen? screen)
@@ -163,24 +171,4 @@ namespace ATRACTool_Reloaded
         }
     }
 
-    internal static class BIMG
-    {
-        public static BitmapImage ToBitmapImage(this Bitmap bitmap)
-        {
-            using (var memory = new MemoryStream())
-            {
-                bitmap.Save(memory, ImageFormat.Png);
-                memory.Position = 0;
-
-                var bitmapImage = new BitmapImage();
-                bitmapImage.BeginInit();
-                bitmapImage.StreamSource = memory;
-                bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
-                bitmapImage.EndInit();
-                bitmapImage.Freeze();
-
-                return bitmapImage;
-            }
-        }
-    }
 }

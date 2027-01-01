@@ -8,6 +8,7 @@ namespace ATRACTool_Reloaded.ModernUI
     internal static class ModernWpfTheme
     {
         private const int DwmwaUseImmersiveDarkMode = 20;
+        private static readonly object PaletteModeKey = new();
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(
@@ -16,9 +17,11 @@ namespace ATRACTool_Reloaded.ModernUI
             ref int attributeValue,
             int attributeSize);
 
-        public static void Apply()
+        public static void Apply(Window window)
         {
-            RefreshResources();
+            var app = System.Windows.Application.Current;
+            if (app != null && app.Dispatcher.CheckAccess()) ApplyResources(app.Resources);
+            ApplyWindowChrome(window);
         }
 
         public static void RefreshResources()
@@ -44,13 +47,15 @@ namespace ATRACTool_Reloaded.ModernUI
 
             foreach (Window window in app.Windows)
             {
-                ApplyWindowChrome(window);
+                if (window.Dispatcher.CheckAccess()) ApplyWindowChrome(window);
+                else window.Dispatcher.BeginInvoke(new Action(() => ApplyWindowChrome(window)));
             }
         }
 
-        private static void ApplyResources(System.Windows.ResourceDictionary resources)
+        internal static void ApplyResources(System.Windows.ResourceDictionary resources)
         {
             bool dark = ModernTheme.IsDarkMode;
+            if (resources[PaletteModeKey] is bool previous && previous == dark) return;
 
             resources["WindowBrush"] = Brush(dark ? 0xFF202124 : 0xFFF6F7F9);
             resources["SurfaceBrush"] = Brush(dark ? 0xFF2B2D30 : 0xFFFFFFFF);
@@ -64,6 +69,7 @@ namespace ATRACTool_Reloaded.ModernUI
             resources["DisabledBrush"] = Brush(dark ? 0xFF3F4248 : 0xFFCDD2D8);
             resources["DisabledBorderBrush"] = Brush(dark ? 0xFF52565E : 0xFFA4ABB3);
             resources["DisabledTextBrush"] = Brush(dark ? 0xFF828891 : 0xFF6C737B);
+            resources[PaletteModeKey] = dark;
         }
 
         private static void ApplyWindowChrome(Window window)
