@@ -1,287 +1,173 @@
-// ApplicationUpdater.cpp : このファイルには 'main' 関数が含まれています。プログラム実行の開始と終了がそこで行われます。
-//
-
 #include "Common.h"
+#include "PreserveResources.h"
+#include <charconv>
+#include <system_error>
 
-int main()
-{
-	cout << "Updater - Application Update Utility v1.3.0" << endl;
-	cout << "Copyright (C) 2023 XyLe. All Rights Reserved.\n" << endl;
+namespace fs = std::filesystem;
+namespace {
+constexpr auto Executable = L"ATRACTool-Reloaded.exe";
 
-	cout << "Initializing...\n" << endl;
-
-	Common* common = new Common;
-	TCHAR Path[MAX_PATH + 1];
-	string AppPath, AppType;
-
-	if (0 != GetModuleFileName(NULL, Path, MAX_PATH)) {
-		cout << "GetModuleFileName: OK" << endl;
-
-		TCHAR drive[MAX_PATH + 1]
-			, dir[MAX_PATH + 1]
-			, fname[MAX_PATH + 1]
-			, ext[MAX_PATH + 1];
-
-		_tsplitpath_s(Path, drive, dir, fname, ext);
-
-		string sdrive = common->TWStringToString(drive)
-			, sdir = common->TWStringToString(dir)
-			, sfname = common->TWStringToString(fname)
-			, sext = common->TWStringToString(ext);
-
-		HWND handle = FindWindow(_T("ATRACTool Rel"), NULL);
-		PostMessage(handle, WM_CLOSE, 0, 0);
-
-		if (PathFileExists(common->StringToWString(sdrive + sdir + "updater.dat").c_str())) {
-			cout << "PathFileExists: '" + sdrive + sdir + "updater.dat' OK" << endl;
-			ifstream ifs(common->StringToWString(sdrive + sdir + "updater.dat").c_str());
-			if (!ifs) {
-				MessageBox(NULL, TEXT("Could not open file."), TEXT("Error"), MB_ICONWARNING);
-				SAFE_DELETE(common);
-				return -1;
-			}
-			else {
-				string buf;
-				int count = 0;
-				while (getline(ifs, buf))
-				{
-					if (count == 0) {
-						AppPath = buf;
-					}
-					else {
-						AppType = buf;
-					}
-					count++;
-				}
-			}
-			ifs.close();
-			cout << "Get update source: '" + AppPath + "' OK" << endl;
-			cout << "Get update type: '" + AppType + "' OK" << endl;
-			DeleteFile(common->StringToWString(sdrive + sdir + "updater.dat").c_str());
-
-			string configPath = AppPath + "\\app.config";
-			string configBackupPath = sdrive + sdir + "app.config.update-backup";
-			bool hasConfigBackup = false;
-			if (PathFileExists(common->StringToWString(configPath).c_str())) {
-				DeleteFile(common->StringToWString(configBackupPath).c_str());
-
-				for (int retry = 0; retry < 30; retry++) {
-					if (CopyFile(common->StringToWString(configPath).c_str(), common->StringToWString(configBackupPath).c_str(), FALSE)) {
-						hasConfigBackup = true;
-						break;
-					}
-
-					DWORD error = GetLastError();
-					if (error != ERROR_SHARING_VIOLATION
-						&& error != ERROR_LOCK_VIOLATION
-						&& error != ERROR_ACCESS_DENIED) {
-						break;
-					}
-
-					Sleep(1000);
-				}
-
-				if (!hasConfigBackup) {
-					MessageBox(NULL, TEXT("Failed to back up the configuration file. The update was canceled to preserve your settings."), TEXT("Error"), MB_ICONWARNING);
-					SAFE_DELETE(common);
-					return -1;
-				}
-
-				cout << "Configuration backup created: '" + configBackupPath + "'" << endl;
-			}
-
-			cout << "--------------------------------------" << endl;
-			cout << "Initialization is completed.\n" << endl;
-			Sleep(1000);
-
-			cout << "\033[33m" << "WARNING: Do not close this window while the update is running!!!\nThis program will close automatically when the update is complete." << "\033[m" << endl;
-			cout << "Waiting 3 seconds..." << endl;
-			Sleep(3000);
-			cout << "--------------------------------------" << endl;
-
-			common->DeleteDirectory(common->StringToWString(AppPath).c_str());
-			if (PathFileExists(common->StringToWString(sdrive + sdir + "atractool-rel.zip").c_str())) {
-				HRESULT hr;
-				IShellDispatch* pShellDisp{};
-				if (CoInitializeEx(0, COINIT_MULTITHREADED) == 0) {
-					cout << "CoInitializeEx: S_OK" << endl;
-					OutputDebugString(_T("CoInitializeEx: S_OK\n"));
-				}
-				else {
-					cout << "\033[33m" << "WARNING: CoInitializeEx: S_FALSE" << "\033[m" << endl;
-					OutputDebugString(_T("CoInitializeEx: S_FALSE\n"));
-				}
-				hr = CoCreateInstance(CLSID_Shell, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pShellDisp));
-				if (FAILED(hr)) {
-					CoUninitialize();
-					SAFE_DELETE(common);
-					return -1;
-				}
-
-				string tmpd = sdrive + sdir + "updater-temp";
-				if (_mkdir(tmpd.c_str()) == 0) {
-					cout << "_mkdir(" + tmpd + ") completed." << endl;
-				}
-				else {
-					cout << "\033[31m" << "ERROR: _mkdir(" + tmpd + ") failed." << "\033[m" << endl;
-					MessageBox(NULL, TEXT("failed create directory."), TEXT("Error"), MB_ICONWARNING);
-					SAFE_DELETE(common);
-					return -1;
-				}
-
-				TCHAR* SourcePath = common->ConvertTCHAR(common->StringToWString(sdrive + sdir + "atractool-rel.zip").c_str());
-				TCHAR* ExtPath = common->ConvertTCHAR(common->StringToWString(sdrive + sdir + "updater-temp").c_str());
-
-				if (common->ExtractZip(pShellDisp, SourcePath, ExtPath) == TRUE) {
-					cout << "'" + sdrive + sdir + "atractool-rel.zip' to '" + sdrive + sdir + "updater-temp' extracted." << endl;
-					CoUninitialize();
-					SAFE_FREE(SourcePath);
-					SAFE_FREE(ExtPath);
-				}
-				else {
-					cout << "\033[31m" << "ERROR: '" + sdrive + sdir + "atractool-rel.zip' to '" + sdrive + sdir + "updater-temp' extract failed." << "\033[m" << endl;
-					CoUninitialize();
-					SAFE_FREE(SourcePath);
-					SAFE_FREE(ExtPath);
-					SAFE_DELETE(common);
-					return -1;
-				}
-
-				if (AppType == "release") {
-					cout << "Type: release" << endl;
-					vector<tstring> tvector;
-					if (!common->CopyDirectory(common->StringToWString(sdrive + sdir + "updater-temp\\release\\res").c_str(), common->StringToWString(AppPath + "\\res").c_str())
-						|| !common->CopyDirectoryFiles(common->StringToWString(sdrive + sdir + "updater-temp\\release").c_str(), common->StringToWString(AppPath + "\\").c_str(), tvector)) {
-						MessageBox(NULL, TEXT("Failed to copy update files. Security software may be scanning them. Please try again."), TEXT("Error"), MB_ICONWARNING);
-						SAFE_DELETE(common);
-						return -1;
-					}
-				}
-				else if (AppType == "portable") {
-					cout << "Type: portable" << endl;
-					vector<tstring> tvector;
-					if (!common->CopyDirectory(common->StringToWString(sdrive + sdir + "updater-temp\\release-portable\\res").c_str(), common->StringToWString(AppPath + "\\res").c_str())
-						|| !common->CopyDirectoryFiles(common->StringToWString(sdrive + sdir + "updater-temp\\release-portable").c_str(), common->StringToWString(AppPath + "\\").c_str(), tvector)) {
-						MessageBox(NULL, TEXT("Failed to copy update files. Security software may be scanning them. Please try again."), TEXT("Error"), MB_ICONWARNING);
-						SAFE_DELETE(common);
-						return -1;
-					}
-				}
-				else {
-					cout << "\033[31m" << "ERROR: Unknown type." << "\033[m" << endl;
-					MessageBox(NULL, TEXT("unknown release type."), TEXT("Error"), MB_ICONWARNING);
-					SAFE_DELETE(common);
-					return -1;
-				}
-
-				if (hasConfigBackup) {
-					bool restoredConfig = false;
-					for (int retry = 0; retry < 30; retry++) {
-						if (CopyFile(common->StringToWString(configBackupPath).c_str(), common->StringToWString(configPath).c_str(), FALSE)) {
-							restoredConfig = true;
-							break;
-						}
-
-						DWORD error = GetLastError();
-						if (error != ERROR_SHARING_VIOLATION
-							&& error != ERROR_LOCK_VIOLATION
-							&& error != ERROR_ACCESS_DENIED) {
-							break;
-						}
-
-						Sleep(1000);
-					}
-
-					if (!restoredConfig) {
-						MessageBox(NULL, TEXT("The update was installed, but the configuration file could not be restored. Please restore app.config from app.config.update-backup manually."), TEXT("Warning"), MB_ICONWARNING);
-					}
-					else {
-						DeleteFile(common->StringToWString(configBackupPath).c_str());
-						cout << "Configuration restored: '" + configPath + "'" << endl;
-					}
-				}
-
-				wstring ExectablePath = common->StringToWString(AppPath) + L"\\atractool-reloaded.exe";
-				wstring Current = common->StringToWString(AppPath);
-				TCHAR* TExectablePath = common->ConvertTCHAR(ExectablePath.c_str());
-				TCHAR* TCurrent = common->ConvertTCHAR(Current.c_str());
-
-				cout << "Update completed. Waiting for the application file to become available..." << endl;
-
-				bool launched = false;
-				for (int retry = 0; retry < 120; retry++) {
-					if (PathFileExists(TExectablePath)) {
-						HANDLE file = CreateFile(
-							TExectablePath,
-							GENERIC_READ,
-							FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-							NULL,
-							OPEN_EXISTING,
-							FILE_ATTRIBUTE_NORMAL,
-							NULL);
-
-						if (file != INVALID_HANDLE_VALUE) {
-							CloseHandle(file);
-
-							ofstream ofs;
-							string fn = AppPath + "\\updated.dat";
-							ofs.open(fn, ios::out);
-							ofs << "updated." << endl;
-							ofs.close();
-
-							HINSTANCE result = ShellExecute(NULL, _T("open"), TExectablePath, NULL, TCurrent, SW_SHOWNORMAL);
-							if ((INT_PTR)result > 32) {
-								launched = true;
-								break;
-							}
-
-							DeleteFile(common->StringToWString(fn).c_str());
-						}
-					}
-
-					Sleep(1000);
-				}
-
-				SAFE_FREE(TExectablePath);
-				SAFE_FREE(TCurrent);
-				SAFE_DELETE(common);
-
-				if (!launched) {
-					MessageBox(NULL, TEXT("The update was installed, but the application could not be restarted. Security software may still be scanning the executable. Please start ATRACTool manually."), TEXT("Warning"), MB_ICONWARNING);
-					return -1;
-				}
-
-				return 0;
-			}
-			else {
-				cout << "\033[31m" << "ERROR: Target file not found." << "\033[m" << endl;
-				MessageBox(NULL, TEXT("Target file not found."), TEXT("Error"), MB_ICONWARNING);
-				SAFE_DELETE(common);
-				return -1;
-			}
-		}
-		else {
-			SAFE_DELETE(common);
-			cout << "\033[31m" << "ERROR: Information file not found." << "\033[m" << endl;
-			MessageBox(NULL, TEXT("Update information file not found."), TEXT("Warning"), MB_ICONWARNING);
-			return -1;
-		}
-	}
-	else {
-		cout << "\033[31m" << "ERROR: GetModuleFileName is zero." << "\033[m" << endl;
-		MessageBox(NULL, TEXT("GetModuleFileName is zero."), TEXT("Error"), MB_ICONWARNING);
-		SAFE_DELETE(common);
-		return -1;
-	}
+bool Retryable(DWORD code) {
+    return code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION || code == ERROR_ACCESS_DENIED;
 }
 
-// プログラムの実行: Ctrl + F5 または [デバッグ] > [デバッグなしで開始] メニュー
-// プログラムのデバッグ: F5 または [デバッグ] > [デバッグの開始] メニュー
+template<class Action>
+void Retry(const char* operation, Action action) {
+    const auto deadline = GetTickCount64() + 30000;
+    for (DWORD delay = 50;; delay = (std::min)(delay * 2, 500UL)) {
+        if (action()) return;
+        const auto error = GetLastError();
+        if (!Retryable(error) || GetTickCount64() >= deadline)
+            throw std::system_error(error, std::system_category(), operation);
+        Sleep(delay);
+    }
+}
 
-// 作業を開始するためのヒント: 
-//    1. ソリューション エクスプローラー ウィンドウを使用してファイルを追加/管理します 
-//   2. チーム エクスプローラー ウィンドウを使用してソース管理に接続します
-//   3. 出力ウィンドウを使用して、ビルド出力とその他のメッセージを表示します
-//   4. エラー一覧ウィンドウを使用してエラーを表示します
-//   5. [プロジェクト] > [新しい項目の追加] と移動して新しいコード ファイルを作成するか、[プロジェクト] > [既存の項目の追加] と移動して既存のコード ファイルをプロジェクトに追加します
-//   6. 後ほどこのプロジェクトを再び開く場合、[ファイル] > [開く] > [プロジェクト] と移動して .sln ファイルを選択します
+void WaitForApplication(const std::string& pidText) {
+    if (pidText.empty()) return; // Legacy two-line updater.dat.
+    DWORD pid = 0;
+    const char* end = pidText.data() + pidText.size();
+    auto parsed = std::from_chars(pidText.data(), end, pid);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !pid || pid == GetCurrentProcessId())
+        throw std::runtime_error("Invalid application process ID.");
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process) {
+        if (GetLastError() == ERROR_INVALID_PARAMETER) return; // Already exited.
+        throw std::runtime_error("Could not check whether the application has closed.");
+    }
+    DWORD result = WaitForSingleObject(process, 30000);
+    CloseHandle(process);
+    if (result != WAIT_OBJECT_0) throw std::runtime_error("The application is still running.");
+}
+
+void MoveTree(const fs::path& from, const fs::path& to) {
+    Retry("Moving application directory", [&] { return MoveFileW(from.c_str(), to.c_str()); });
+}
+
+void Launch(const fs::path& app) {
+    auto exe = app / Executable;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    Retry("Starting the updated application", [&] {
+        return CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0,
+            nullptr, app.c_str(), &startup, &process);
+    });
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
+void RemoveOwnedTree(const fs::path& path) noexcept {
+    try {
+        UpdateFiles::ValidateTree(path);
+        fs::remove_all(path);
+    } catch (const std::exception& e) {
+        std::cerr << "Keeping update files: " << e.what() << '\n';
+    }
+}
+
+void Install(const fs::path& workspace) {
+    using namespace UpdateFiles;
+    CheckPath(workspace);
+    auto info = workspace / L"updater.dat";
+    auto archive = workspace / L"atractool-rel.zip";
+    CheckPath(info);
+    CheckPath(archive);
+    if (fs::file_size(info) > 65536 || !fs::is_regular_file(archive) || !fs::file_size(archive))
+        throw std::runtime_error("Invalid update information or missing archive.");
+
+    std::string location, type, pid;
+    std::ifstream input(info);
+    if (!std::getline(input, location) || !std::getline(input, type) ||
+        (type != "release" && type != "portable") || location.find('\0') != std::string::npos)
+        throw std::runtime_error("Invalid update information.");
+    std::getline(input, pid);
+    input.close();
+
+    auto app = fs::u8path(location).lexically_normal();
+    auto staging = workspace / L"updater-temp";
+    auto backup = workspace / L"application.update-backup";
+    auto package = staging / (type == "portable" ? L"release-portable" : L"release");
+    if (!app.is_absolute() || app == app.root_path() || !fs::is_regular_file(app / Executable) ||
+        Contains(app, workspace) || Contains(staging, app) || Contains(backup, app) ||
+        (!pid.empty() && !fs::equivalent(workspace.parent_path(), app.parent_path())) ||
+        (pid.empty() && !fs::equivalent(workspace, app.parent_path())))
+        throw std::runtime_error("Unexpected application directory.");
+    CheckPath(app);
+    if (fs::exists(backup) || !fs::create_directory(staging))
+        throw std::runtime_error("Previous update files exist. They have not been deleted.");
+
+    std::cout << "Extracting package..." << std::endl;
+    Common common;
+    if (!common.ExtractZip(archive.c_str(), staging.c_str()))
+        throw std::runtime_error("Could not extract the update.");
+    ValidateSeparateTrees(package, app);
+    ValidateTree(staging);
+    if (!fs::is_regular_file(package / Executable) || !fs::file_size(package / Executable) ||
+        !fs::is_directory(package / L"res") || fs::exists(package / L"updated.dat"))
+        throw std::runtime_error("Incomplete update package.");
+    RecordPackageResources(package);
+
+    // Wait before reading user settings: the closing application can still save them.
+    WaitForApplication(pid);
+    ValidateTree(app);
+    PreserveUserResources(app / L"res", package / L"res");
+    PreserveUserMedia(app, package);
+    for (auto name : { L"updater.exe", L"psp_at3tool.exe", L"ps3_at3tool.exe", L"psv_at9tool.exe", L"ps4_at9tool.exe" }) {
+        const auto file = package / L"res" / name;
+        if (!fs::is_regular_file(file) || !fs::file_size(file))
+            throw std::runtime_error("A required application tool is missing.");
+    }
+    auto config = app / L"app.config";
+    auto nextConfig = package / L"app.config";
+    if ((fs::exists(config) && !fs::is_regular_file(config)) ||
+        (fs::exists(nextConfig) && !fs::is_regular_file(nextConfig)))
+        throw std::runtime_error("Expected a regular app.config file.");
+    if (fs::exists(config))
+        Retry("Preserving app.config", [&] { return CopyFileW(config.c_str(), nextConfig.c_str(), FALSE); });
+
+    std::ofstream marker(package / L"updated.dat", std::ios::binary);
+    marker << "updated.\n" << workspace.filename().u8string() << '\n' << GetCurrentProcessId() << '\n';
+    marker.close();
+    if (!marker) throw std::runtime_error("Could not write the update marker.");
+
+    std::cout << "Installing verified files..." << std::endl;
+    MoveTree(app, backup);
+    bool published = false;
+    try {
+        MoveTree(package, app);
+        published = true;
+        Launch(app);
+    } catch (...) {
+        try {
+            if (published) MoveTree(app, package);
+            MoveTree(backup, app);
+        } catch (...) {
+            throw std::runtime_error("Could not restore the previous application. Recover application.update-backup in the update workspace.");
+        }
+        throw;
+    }
+
+    RemoveOwnedTree(backup);
+    RemoveOwnedTree(staging);
+    std::error_code ignored;
+    fs::remove(archive, ignored);
+    fs::remove(info, ignored);
+}
+}
+
+int main() {
+    try {
+        std::wstring module(32768, L'\0');
+        auto length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+        if (!length || length >= module.size()) throw std::runtime_error("Unknown updater location.");
+        module.resize(length);
+        Install(fs::path(module).parent_path());
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "Update failed: " << e.what() << std::endl;
+        if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_PIPE)
+            MessageBoxA(nullptr, e.what(), "ATRACTool update failed", MB_ICONWARNING);
+        return 1;
+    }
+}

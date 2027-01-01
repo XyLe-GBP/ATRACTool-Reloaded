@@ -280,63 +280,55 @@ BOOL Common::DeleteDirectoryUseShellFunc(LPCTSTR lpPathName)
 	return TRUE;
 }
 
-BOOL Common::ExtractZip(IShellDispatch* pShellDisp, TCHAR* ZipPath, TCHAR* OutPath) {
-	HRESULT hr;
-	VARIANT vDtcDir;
-	Folder* pOutDtc;
+BOOL Common::ExtractZip(LPCTSTR ZipPath, LPCTSTR OutPath) {
+	if (ZipPath == nullptr || OutPath == nullptr)
+		return FALSE;
 
-	VariantInit(&vDtcDir);
-	vDtcDir.vt = VT_BSTR;
-	vDtcDir.bstrVal = SysAllocString(OutPath);
-	hr = pShellDisp->NameSpace(vDtcDir, &pOutDtc);
-	VariantClear(&vDtcDir);
-	if (hr != S_OK) {
-		MessageBox(NULL, TEXT("The destination folder could not be found."), TEXT("Error"), MB_ICONWARNING);
+	TCHAR tarPath[MAX_PATH + 1]{};
+	UINT systemDirectoryLength = GetSystemDirectory(tarPath, MAX_PATH);
+	if (systemDirectoryLength == 0 || systemDirectoryLength >= MAX_PATH)
+		return FALSE;
+	if (_tcsncat_s(tarPath, MAX_PATH + 1, _T("\\tar.exe"), _TRUNCATE) != 0
+		|| !PathFileExists(tarPath)) {
+		std::cerr << "Windows tar.exe was not found." << std::endl;
 		return FALSE;
 	}
 
-	VARIANT varZip;
-	Folder* pZipFile;
-	VariantInit(&varZip);
-	varZip.vt = VT_BSTR;
-	varZip.bstrVal = SysAllocString(ZipPath);
-	hr = pShellDisp->NameSpace(varZip, &pZipFile);
-	VariantClear(&varZip);
-	if (hr != S_OK) {
-		pOutDtc->Release();
-		MessageBox(NULL, TEXT("ZIP archive could not be found."), TEXT("Error"), MB_ICONWARNING);
+	tstring commandLine = _T("\"") + tstring(tarPath)
+		+ _T("\" -xf \"") + tstring(ZipPath)
+		+ _T("\" -C \"") + tstring(OutPath) + _T("\"");
+	vector<TCHAR> commandBuffer(commandLine.begin(), commandLine.end());
+	commandBuffer.push_back(_T('\0'));
+
+	STARTUPINFO startupInfo{};
+	startupInfo.cb = sizeof(startupInfo);
+	PROCESS_INFORMATION processInfo{};
+	if (!CreateProcess(
+		tarPath,
+		commandBuffer.data(),
+		nullptr,
+		nullptr,
+		FALSE,
+		CREATE_NO_WINDOW,
+		nullptr,
+		nullptr,
+		&startupInfo,
+		&processInfo)) {
 		return FALSE;
 	}
 
-	FolderItems* pZipItems;
-	hr = pZipFile->Items(&pZipItems);
-	if (hr != S_OK) {
-		pZipFile->Release();
-		pOutDtc->Release();
-		return FALSE;
+	DWORD waitResult = WaitForSingleObject(processInfo.hProcess, 10 * 60 * 1000);
+	if (waitResult == WAIT_TIMEOUT) {
+		std::cerr << "Package extraction timed out." << std::endl;
+		TerminateProcess(processInfo.hProcess, ERROR_TIMEOUT);
+		WaitForSingleObject(processInfo.hProcess, 5000);
 	}
-
-	VARIANT vDisp, vOpt;
-	VariantInit(&vDisp);
-	vDisp.vt = VT_DISPATCH;
-	vDisp.pdispVal = pZipItems;
-	VariantInit(&vOpt);
-	vOpt.vt = VT_I4;
-	vOpt.lVal = 0;
-	hr = pOutDtc->CopyHere(vDisp, vOpt);
-	if (hr != S_OK) {
-		pZipItems->Release();
-		pZipFile->Release();
-		pOutDtc->Release();
-		MessageBox(NULL, TEXT("Failed to unzip file."), TEXT("Error"), MB_ICONWARNING);
-		return FALSE;
-	}
-
-	pZipItems->Release();
-	pZipFile->Release();
-	pOutDtc->Release();
-
-	return TRUE;
+	DWORD exitCode = ERROR_GEN_FAILURE;
+	if (waitResult == WAIT_OBJECT_0)
+		GetExitCodeProcess(processInfo.hProcess, &exitCode);
+	CloseHandle(processInfo.hThread);
+	CloseHandle(processInfo.hProcess);
+	return waitResult == WAIT_OBJECT_0 && exitCode == 0;
 }
 
 void Common::FindDirectory(wstring oFolderPath)
@@ -397,15 +389,34 @@ void Common::FindDirectory(wstring oFolderPath)
 // wstringをstringに変換する
 string Common::TWStringToString(const wstring& arg_wstr)
 {
-	string result;
-	size_t length = arg_wstr.size();
-	size_t convLength;
-	char* c = (char*)malloc(sizeof(char) * length * 2);
-	wcstombs_s(&convLength, c, sizeof(char) * length * 2, arg_wstr.c_str(), length * 2);
-	if (c) {
-		result = c;
+	if (arg_wstr.empty())
+		return {};
+
+	int length = WideCharToMultiByte(
+		CP_UTF8,
+		WC_ERR_INVALID_CHARS,
+		arg_wstr.data(),
+		static_cast<int>(arg_wstr.size()),
+		nullptr,
+		0,
+		nullptr,
+		nullptr);
+	if (length <= 0)
+		return {};
+
+	string result(static_cast<size_t>(length), '\0');
+	if (WideCharToMultiByte(
+		CP_UTF8,
+		WC_ERR_INVALID_CHARS,
+		arg_wstr.data(),
+		static_cast<int>(arg_wstr.size()),
+		&result[0],
+		length,
+		nullptr,
+		nullptr) != length)
+	{
+		return {};
 	}
-	SAFE_FREE(c);
 
 	return result;
 };
@@ -413,15 +424,30 @@ string Common::TWStringToString(const wstring& arg_wstr)
 // stringをwstringに変換する
 wstring Common::StringToWString(const string& arg_str)
 {
-	std::wstring result;
-	size_t length = arg_str.size();
-	size_t convLength;
-	wchar_t* wc = (wchar_t*)malloc(sizeof(wchar_t) * (length + 2));
-	mbstowcs_s(&convLength, wc, length + 1, arg_str.c_str(), _TRUNCATE);
-	if (wc) {
-		result = wc;
+	if (arg_str.empty())
+		return {};
+
+	int length = MultiByteToWideChar(
+		CP_UTF8,
+		MB_ERR_INVALID_CHARS,
+		arg_str.data(),
+		static_cast<int>(arg_str.size()),
+		nullptr,
+		0);
+	if (length <= 0)
+		return {};
+
+	wstring result(static_cast<size_t>(length), L'\0');
+	if (MultiByteToWideChar(
+		CP_UTF8,
+		MB_ERR_INVALID_CHARS,
+		arg_str.data(),
+		static_cast<int>(arg_str.size()),
+		&result[0],
+		length) != length)
+	{
+		return {};
 	}
-	SAFE_FREE(wc);
 
 	return result;
 };

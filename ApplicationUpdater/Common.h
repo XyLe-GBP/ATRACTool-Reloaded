@@ -24,7 +24,7 @@ public:
 	bool CopyDirectoryFiles(tstring folderPath, tstring destfolderPath, vector<tstring>& file_names);
 	BOOL DeleteDirectory(LPCTSTR lpPathName);
 	BOOL DeleteDirectoryUseShellFunc(LPCTSTR lpPathName);
-	BOOL ExtractZip(IShellDispatch* pShellDisp, TCHAR* ZipPath, TCHAR* OutPath);
+	BOOL ExtractZip(LPCTSTR ZipPath, LPCTSTR OutPath);
 	void FindDirectory(wstring oFolderPath);
 	string TWStringToString(const wstring& arg_wstr);
 	wstring StringToWString(const string& arg_str);
