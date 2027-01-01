@@ -16,6 +16,8 @@ namespace ATRACTool_Reloaded
         [STAThread]
         static void Main()
         {
+            // Legacy resources/settings also use relative paths; ordinary shortcuts may start elsewhere.
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
             System.Threading.Mutex mutex = new(false, SingleInstanceMutexName);
 
             bool hasHandle = false;
