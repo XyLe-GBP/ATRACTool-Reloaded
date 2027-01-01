@@ -1,14 +1,15 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
+    <SupportedOSPlatformVersion>7.0</SupportedOSPlatformVersion>
     <RootNamespace>ATRACTool_Reloaded</RootNamespace>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyVersion>1.53.2620.913</AssemblyVersion>
-    <FileVersion>1.53.2620.913</FileVersion>
+    <AssemblyVersion>1.54.2720.101</AssemblyVersion>
+    <FileVersion>1.54.2720.101</FileVersion>
     <Version>$(FileVersion)</Version>
     <InformationalVersion>$(FileVersion)</InformationalVersion>
     <AssemblyTitle>ATRACTool Reloaded</AssemblyTitle>
@@ -32,9 +33,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Remove="res\ffmpeg\**" />
+    <Content Remove="res\ffmpeg\**" />
     <Compile Remove="ApplicationUpdater\**" />
     <EmbeddedResource Remove="ApplicationUpdater\**" />
     <None Remove="ApplicationUpdater\**" />
+    <Compile Remove="Artifacts\**" />
+    <EmbeddedResource Remove="Artifacts\**" />
+    <None Remove="Artifacts\**" />
   </ItemGroup>
 
   <ItemGroup>
@@ -51,8 +57,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="MediaToolkit" Version="1.1.0.1" />
-    <PackageReference Include="NAudio" Version="3.0.1" />
+    <PackageReference Include="Concentus.Oggfile" Version="1.0.7" />
+    <PackageReference Include="NAudio" Version="3.3.0" />
+    <PackageReference Include="NAudio.Asio" Version="3.3.0" />
+    <PackageReference Include="NAudio.WinForms" Version="3.3.0" />
+    <PackageReference Include="NAudio.Vorbis" Version="3.0.0" />
+    <PackageReference Include="OggVorbisEncoder" Version="1.2.2" />
     <PackageReference Include="TagLibSharp" Version="2.3.0" />
   </ItemGroup>
 
@@ -161,4 +171,12 @@
     <Message Importance="High" Text="Published executable is unsigned: %(UnsignedPublishedExecutable.Identity). Set CodeSignCertificateThumbprint or CodeSignCertificateFile to reduce Norton/SmartScreen reputation warnings." Condition="'@(UnsignedPublishedExecutable)' != ''" />
   </Target>
 
+  <ItemGroup Condition="Exists('ApplicationUpdater\bin\Release\updater.exe')">
+    <None Include="ApplicationUpdater\bin\Release\updater.exe" TargetPath="res\updater.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="ExcludeDownloadedFfmpeg" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\', '/').StartsWith('res/ffmpeg/'))" />
+    </ItemGroup>
+  </Target>
 </Project>
