@@ -113,14 +113,47 @@ Please be aware of this.
 Although the MiniDisc format supports SP, LP2, and LP4 output,  
 we cannot guarantee that ATRAC files converted using this tool will play on all playback devices.
 
+**About Playlist Features (Version 1.54 or later)**
+
+The application includes a playlist mode for playing audio files without opening them individually.
+You can add multiple audio files using drag and drop, control playback, seek through tracks, and adjust the playback volume.
+
+**Supported file extensions in playlist mode:**
+
+- .aea (ATRAC1)
+- .dsf (DSD)
+- .dff (DSDIFF, uncompressed DSD only)
+- .wav (PCM)
+- .flac
+- .oma (ATRAC3plus)
+
+All tracks in the playlist can also be decoded and exported as WAV files.
+FFmpeg is required for DSD and ATRAC3plus OMA decoding. DST-compressed DFF files are not supported.
+
 **About Walkman Features**
 
-Walkman-specific features depend on the OpenMG Library.  
-To convert audio files to the Walkman format, Sony Media Library Earth must be installed on your PC.  
-The Walkman format does not support setting loop point information.  
+Conventional Walkman-specific features depend on the OpenMG Library.
+To convert audio files using the OpenMG-based method, Sony Media Library Earth must be installed on your PC.
+The Walkman format does not support setting loop point information.
 
-Walkman features are currently still in development and do not support all functions.  
-Unexpected bugs and issues may exist.  
+Walkman features are currently still in development and do not support all functions.
+Unexpected bugs and issues may exist.
+
+**About MiniDisc SP and Walkman ATRAC3plus 352 kbps Conversion (Version 1.54 or later)**
+
+A dedicated conversion tool is available for converting PCM WAV, FLAC, DSF, and DFF files to the following formats:
+
+- MiniDisc SP: ATRAC1 (.aea)
+- Walkman: ATRAC3plus 352 kbps (.oma)
+
+The conversion process performs PCM preprocessing followed by a single final ATRAC encoding, avoiding intermediate ATRAC transcoding.
+
+This feature uses atracdenc and does not require Sony Media Library Earth or the OpenMG Library.
+FFmpeg is required for DSD input and ATRAC3plus 352 kbps conversion.
+If FFmpeg is not installed, you can download it from the application's Tools menu.
+
+Cover art and metadata are not copied by this dedicated conversion tool.
+We cannot guarantee that the converted files will play on all MiniDisc or Walkman devices.
 
 **Supported Language**
 
