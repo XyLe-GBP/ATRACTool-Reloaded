@@ -17,15 +17,18 @@ This application has been published and can be run without installing the .NET r
 
 ※If for some reason you want to use the portable version, you will need to install the runtime.
 
-version 1.38 or later  
+Version 1.54 or later  
+[.NET Desktop Runtime 11](https://dotnet.microsoft.com/download/dotnet/11.0)  
+
+Version 1.38–1.53  
 [.NET Desktop Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)  
-version 1.35 or later  
+Version 1.35-1.37  
 [.NET Desktop Runtime 9](https://dotnet.microsoft.com/download/dotnet/9.0)  
-version 1.30 or later  
+Version 1.30-1.34  
 [.NET Desktop Runtime 8](https://dotnet.microsoft.com/download/dotnet/8.0)  
-version 1.28 or later  
+Version 1.28-1.29  
 [.NET Desktop Runtime 7](https://dotnet.microsoft.com/download/dotnet/7.0)  
-version 1.27 or earlier  
+Version 1.27 or earlier  
 [.NET Desktop Runtime 6](https://dotnet.microsoft.com/download/dotnet/6.0)  
 
 **The SCEI ATRAC3plus Codec TOOL (at3tool.exe) uses <code>MSVCR80.DLL</code>.**  
